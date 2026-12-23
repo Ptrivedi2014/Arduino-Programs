@@ -1,0 +1,702 @@
+3 in 1 game
+
+Games included
+dino game
+flappy duck 
+snake game
+
+Components needed
+Arduino UNO	                x 1
+Tft screen (1.8 tft spi)	x 1
+passive buzzer                  x 1
+joystick module                 x 1
+male to male wires
+female to male wires
+
+Connections
+1. TFT display (ST7735)
+TFT pin Arduino Uno
+VCC	 3.3V*
+GND	 GND
+CS	 D10
+RESET	 D7
+A0 / DC	 D8
+SDA	 D11
+SCK	 D13
+LED	 5v
+2. Joystick module
+Joystick pin Arduino Uno
+GND	 GND
++5V	 5V
+VRx	 A0
+VRy	 A1
+SW	 D2
+3. Buzzer
+Buzzer pin Arduino Uno
+Positive	 (+) D3
+Negative	 (-) GND
+
+Controls
+joystick up to go up
+joystick down to go down
+joystick press to select
+
+Complete Code
+#include <SPI.h>
+#include <Ucglib.h>
+#include <EEPROM.h>
+
+// =============== TFT PINS ===============
+#define TFT_CS 10
+#define TFT_DC 8
+#define TFT_RST 7
+
+Ucglib_ST7735_18x128x160_HWSPI ucg(TFT_DC, TFT_CS, TFT_RST);
+
+// =============== CONTROLS ===============
+#define JOY_X A0
+#define JOY_Y A1
+#define JOY_SW 2
+#define BUZZER 3
+
+// =============== COLOURS ===============
+#define BLACK 0
+#define WHITE 1
+#define GREEN 2
+#define RED 3
+#define YELLOW 4
+#define BLUE 5
+#define CYAN 6
+#define ORANGE 7
+
+#define LOW_LIMIT 250
+#define HIGH_LIMIT 800
+
+// =============== EEPROM ===============
+#define DINO_EEPROM 0
+#define FLAPPY_EEPROM 2
+#define SNAKE_EEPROM 4
+
+unsigned long joySoundTime = 0;
+unsigned long lastMenuMove = 0;
+unsigned long lastGameMove = 0;
+
+int selected = 0;
+
+// =============== DISPLAY ===============
+void setColour(int c) {
+  switch (c) {
+    case BLACK:  ucg.setColor(0,0,0); break;
+    case WHITE:  ucg.setColor(255,255,255); break;
+    case GREEN:  ucg.setColor(0,255,0); break;
+    case RED:    ucg.setColor(255,0,0); break;
+    case YELLOW: ucg.setColor(255,220,0); break;
+    case BLUE:   ucg.setColor(0,80,255); break;
+    case CYAN:   ucg.setColor(0,220,255); break;
+    case ORANGE: ucg.setColor(255,130,0); break;
+  }
+}
+
+void box(int x,int y,int w,int h,int c) {
+  if (w <= 0 || h <= 0) return;
+  setColour(c);
+  ucg.drawBox(x,y,w,h);
+}
+
+void line(int x1,int y1,int x2,int y2,int c) {
+  setColour(c);
+  ucg.drawLine(x1,y1,x2,y2);
+}
+
+void writeText(int x,int y,const char *s,int c=WHITE) {
+  setColour(c);
+  ucg.setFont(ucg_font_6x10_tf);
+  ucg.drawString(x,y,0,s);
+}
+
+// =============== SCORE SYSTEM ===============
+int readHighScore(int address) {
+  int value;
+  EEPROM.get(address,value);
+
+  if (value < 0 || value > 9999) {
+    value = 0;
+    EEPROM.put(address,value);
+  }
+
+  return value;
+}
+
+void saveHighScore(int address,int score) {
+  int oldScore = readHighScore(address);
+
+  if (score > oldScore) {
+    EEPROM.put(address,score);
+  }
+}
+
+void drawScore(int score,int highScore) {
+  char buffer[30];
+
+  sprintf(buffer,"S:%d BEST:%d",score,highScore);
+
+  box(0,0,128,16,BLACK);
+  writeText(3,12,buffer,YELLOW);
+}
+
+void showGameOver(int score,int address) {
+  saveHighScore(address,score);
+  int highScore=readHighScore(address);
+
+  tone(BUZZER,900,160);
+  delay(180);
+  tone(BUZZER,650,180);
+  delay(200);
+  tone(BUZZER,400,250);
+  delay(270);
+  tone(BUZZER,220,400);
+  delay(420);
+  noTone(BUZZER);
+
+  ucg.clearScreen();
+
+  writeText(25,48,"GAME OVER",RED);
+
+  char buffer[25];
+
+  sprintf(buffer,"SCORE: %d",score);
+  writeText(30,72,buffer,YELLOW);
+
+  sprintf(buffer,"BEST: %d",highScore);
+  writeText(30,90,buffer,CYAN);
+
+  writeText(12,120,"PRESS TO MENU",WHITE);
+  delay(1400);
+}
+
+// =============== SOUND ===============
+void clickSound() {
+  tone(BUZZER,1600,25);
+}
+
+void moveSound() {
+  if (millis()-joySoundTime>100) {
+    tone(BUZZER,1800,15);
+    joySoundTime=millis();
+  }
+}
+
+void jumpSound() {
+  tone(BUZZER,750,70);
+}
+
+void scoreSound() {
+  tone(BUZZER,1100,60);
+}
+
+void startSound() {
+  tone(BUZZER,500,100);
+  delay(120);
+  tone(BUZZER,750,100);
+  delay(120);
+  tone(BUZZER,1000,150);
+  delay(170);
+  tone(BUZZER,1400,200);
+  delay(200);
+  noTone(BUZZER);
+}
+
+// =============== BUTTON ===============
+bool buttonPressed() {
+  static bool oldState=HIGH;
+  bool state=digitalRead(JOY_SW);
+
+  if (oldState==HIGH && state==LOW) {
+    oldState=LOW;
+    delay(25);
+    return true;
+  }
+
+  oldState=state;
+  return false;
+}
+
+void waitRelease() {
+  while (digitalRead(JOY_SW)==LOW) delay(10);
+  delay(100);
+}
+
+// =============== JOYSTICK ===============
+int joyDirection(int pin) {
+  int value=analogRead(pin);
+
+  if (value<LOW_LIMIT) return -1;
+  if (value>HIGH_LIMIT) return 1;
+
+  return 0;
+}
+
+// =============== START SCREEN ===============
+void startScreen(const char *name) {
+  ucg.clearScreen();
+  writeText(30,15,name,CYAN);
+  writeText(10,151,"PRESS TO EXIT",YELLOW);
+  startSound();
+}
+
+// =============== MENU ===============
+const char *games[] = {
+  "DINO RUN",
+  "FLAPPY DUCK",
+  "SNAKE"
+};
+
+void menu() {
+  ucg.clearScreen();
+
+  writeText(25,18,"ARDUINO ARCADE",CYAN);
+  line(5,25,122,25,WHITE);
+
+  for (int i=0;i<3;i++) {
+    int y=55+i*29;
+
+    if (i==selected) {
+      box(12,y-12,104,19,BLUE);
+      writeText(20,y,games[i],YELLOW);
+    } else {
+      writeText(20,y,games[i],WHITE);
+    }
+  }
+
+  writeText(5,151,"UP/DOWN SELECT",GREEN);
+}
+
+// =================================================
+//                    DINO RUN
+// =================================================
+
+void dinoGame() {
+  startScreen("DINO RUN");
+
+  int score=0;
+  int highScore=readHighScore(DINO_EEPROM);
+
+  int dx=20;
+  int dy=112;
+  int obstacleX=125;
+  int velocity=0;
+
+  bool jumping=false;
+  bool obstaclePassed=false;
+
+  drawScore(score,highScore);
+
+  line(0,130,127,130,WHITE);
+  box(dx,dy,12,15,GREEN);
+  box(obstacleX,112,8,18,RED);
+
+  while (true) {
+    if (buttonPressed()) {
+      waitRelease();
+      saveHighScore(DINO_EEPROM,score);
+      return;
+    }
+
+    if (joyDirection(JOY_Y)==-1 && !jumping) {
+      velocity=-8;
+      jumping=true;
+      jumpSound();
+    }
+
+    box(dx,dy,12,15,BLACK);
+
+    if (jumping) {
+      dy+=velocity;
+      velocity++;
+
+      if (dy>=112) {
+        dy=112;
+        jumping=false;
+        velocity=0;
+      }
+    }
+
+    box(obstacleX,112,8,18,BLACK);
+    obstacleX-=5;
+
+    if (!obstaclePassed && obstacleX+8<dx) {
+      score++;
+      obstaclePassed=true;
+      scoreSound();
+      drawScore(score,highScore);
+    }
+
+    if (obstacleX<0) {
+      obstacleX=128;
+      obstaclePassed=false;
+    }
+
+    box(dx,dy,12,15,GREEN);
+    box(obstacleX,112,8,18,RED);
+
+    if (obstacleX<dx+12 && obstacleX+8>dx &&
+        dy+15>112) {
+      showGameOver(score,DINO_EEPROM);
+      return;
+    }
+
+    line(0,130,127,130,WHITE);
+    delay(35);
+  }
+}
+
+// =================================================
+//                  FLAPPY DUCK
+// =================================================
+
+void drawDuck(int x,int y) {
+  box(x+2,y+3,13,9,YELLOW);
+  box(x+9,y,7,8,YELLOW);
+  box(x+3,y+6,7,4,WHITE);
+  box(x+12,y+2,3,3,WHITE);
+  box(x+14,y+3,1,1,BLACK);
+  box(x+16,y+5,5,3,ORANGE);
+  box(x,y+3,3,3,YELLOW);
+}
+
+void drawPipe(int x,int gapY) {
+  box(x,18,14,gapY-42,GREEN);
+  box(x-2,gapY-28,18,5,GREEN);
+
+  box(x,gapY+34,14,160-(gapY+34),GREEN);
+  box(x-2,gapY+34,18,5,GREEN);
+}
+
+void flappyGame() {
+  ucg.clearScreen();
+
+  // Background drawn only once
+  box(0,0,128,160,BLACK);
+
+  int score=0;
+  int highScore=readHighScore(FLAPPY_EEPROM);
+
+  const int duckX=22;
+  float duckY=75;
+  float velocity=0;
+
+  int pipeX=128;
+  int gapY=random(75,110);
+
+  bool wasUp=false;
+  bool pipePassed=false;
+
+  unsigned long lastFrame=millis();
+
+  drawScore(score,highScore);
+  drawPipe(pipeX,gapY);
+  drawDuck(duckX,(int)duckY);
+
+  while (true) {
+    if (buttonPressed()) {
+      waitRelease();
+      saveHighScore(FLAPPY_EEPROM,score);
+      return;
+    }
+
+    // Hold UP to lift the duck
+    int joy=analogRead(JOY_Y);
+    bool upPressed=(joy<LOW_LIMIT);
+
+    if (upPressed) {
+      velocity=-3.2;
+
+      if (!wasUp) {
+        tone(BUZZER,950,45);
+      }
+    }
+
+    wasUp=upPressed;
+
+    if (millis()-lastFrame<25) continue;
+    lastFrame=millis();
+
+    int oldDuckY=(int)duckY;
+    int oldPipeX=pipeX;
+
+    // Erase old duck only
+    box(duckX,oldDuckY,22,13,BLACK);
+
+    // Gravity
+    if (!upPressed) {
+      velocity+=0.45;
+    }
+
+    if (velocity>6.0) velocity=6.0;
+
+    duckY+=velocity;
+
+    // Erase old pipe area only.
+    // Keep score area untouched.
+    box(oldPipeX-2,18,18,142,BLACK);
+
+    pipeX-=5;
+
+    // Score when duck passes the pipe
+    if (!pipePassed && oldPipeX>=duckX+21 &&
+        pipeX<duckX+21) {
+      score++;
+      pipePassed=true;
+      scoreSound();
+      drawScore(score,highScore);
+    }
+
+    if (pipeX<-18) {
+      pipeX=128;
+      gapY=random(75,110);
+      pipePassed=false;
+    }
+
+    drawPipe(pipeX,gapY);
+    drawDuck(duckX,(int)duckY);
+
+    if (duckY<18 || duckY+13>160) {
+      showGameOver(score,FLAPPY_EEPROM);
+      return;
+    }
+
+    if (duckX+21>pipeX && duckX<pipeX+14) {
+      if (duckY<gapY-24 || duckY+13>gapY+34) {
+        showGameOver(score,FLAPPY_EEPROM);
+        return;
+      }
+    }
+  }
+}
+
+// =================================================
+//                       SNAKE
+// =================================================
+
+#define CELL 8
+#define COLS 16
+#define ROWS 17
+#define GRID_Y 16
+
+int snakeX[100];
+int snakeY[100];
+int snakeLength;
+
+int foodX,foodY;
+int dirX,dirY;
+
+void drawCell(int x,int y,int c) {
+  box(x*CELL,y*CELL+GRID_Y,CELL-1,CELL-1,c);
+}
+
+// Check whether a position is occupied by the snake
+bool snakeOccupies(int x,int y) {
+  for (int i=0;i<snakeLength;i++) {
+    if (snakeX[i]==x && snakeY[i]==y) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Apple appears mainly in the centre.
+// If the centre is full, use any free position.
+bool newFood() {
+  int attempts=0;
+
+  while (attempts<200) {
+    // Central region: x = 3 to 12, y = 3 to 13
+    foodX=random(3,COLS-3);
+    foodY=random(3,ROWS-3);
+
+    if (!snakeOccupies(foodX,foodY)) {
+      return true;
+    }
+
+    attempts++;
+  }
+
+  // Fallback: search the entire board
+  for (int y=0;y<ROWS;y++) {
+    for (int x=0;x<COLS;x++) {
+      if (!snakeOccupies(x,y)) {
+        foodX=x;
+        foodY=y;
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+void snakeGame() {
+  ucg.clearScreen();
+
+  int score=0;
+  int highScore=readHighScore(SNAKE_EEPROM);
+
+  snakeLength=3;
+  dirX=1;
+  dirY=0;
+
+  drawScore(score,highScore);
+
+  for (int i=0;i<snakeLength;i++) {
+    snakeX[i]=5-i;
+    snakeY[i]=8;
+    drawCell(snakeX[i],snakeY[i],GREEN);
+  }
+
+  if (!newFood()) {
+    showGameOver(score,SNAKE_EEPROM);
+    return;
+  }
+
+  drawCell(foodX,foodY,RED);
+
+  lastGameMove=millis();
+
+  while (true) {
+    if (buttonPressed()) {
+      waitRelease();
+      saveHighScore(SNAKE_EEPROM,score);
+      return;
+    }
+
+    int x=joyDirection(JOY_X);
+    int y=joyDirection(JOY_Y);
+
+    if (millis()-lastGameMove>130) {
+      if (x==-1 && dirX==0) {
+        dirX=-1;
+        dirY=0;
+        moveSound();
+        lastGameMove=millis();
+      }
+      else if (x==1 && dirX==0) {
+        dirX=1;
+        dirY=0;
+        moveSound();
+        lastGameMove=millis();
+      }
+      else if (y==-1 && dirY==0) {
+        dirX=0;
+        dirY=-1;
+        moveSound();
+        lastGameMove=millis();
+      }
+      else if (y==1 && dirY==0) {
+        dirX=0;
+        dirY=1;
+        moveSound();
+        lastGameMove=millis();
+      }
+    }
+
+    int nx=snakeX[0]+dirX;
+    int ny=snakeY[0]+dirY;
+
+    if (nx<0 || nx>=COLS || ny<0 || ny>=ROWS) {
+      showGameOver(score,SNAKE_EEPROM);
+      return;
+    }
+
+    bool ate=(nx==foodX && ny==foodY);
+    int checkLength=ate?snakeLength:snakeLength-1;
+
+    for (int i=0;i<checkLength;i++) {
+      if (nx==snakeX[i] && ny==snakeY[i]) {
+        showGameOver(score,SNAKE_EEPROM);
+        return;
+      }
+    }
+
+    if (!ate) {
+      drawCell(snakeX[snakeLength-1],
+               snakeY[snakeLength-1],BLACK);
+    }
+    else if (snakeLength<99) {
+      snakeLength++;
+      score++;
+      scoreSound();
+      drawScore(score,highScore);
+    }
+
+    for (int i=snakeLength-1;i>0;i--) {
+      snakeX[i]=snakeX[i-1];
+      snakeY[i]=snakeY[i-1];
+    }
+
+    snakeX[0]=nx;
+    snakeY[0]=ny;
+
+    drawCell(nx,ny,GREEN);
+
+    if (ate) {
+      if (!newFood()) {
+        showGameOver(score,SNAKE_EEPROM);
+        return;
+      }
+
+      drawCell(foodX,foodY,RED);
+    }
+
+    delay(160);
+  }
+}
+
+// =================================================
+//                       SETUP
+// =================================================
+
+void setup() {
+  pinMode(JOY_SW,INPUT_PULLUP);
+  pinMode(BUZZER,OUTPUT);
+
+  randomSeed(analogRead(A5));
+
+  ucg.begin(UCG_FONT_MODE_SOLID);
+  ucg.setFont(ucg_font_6x10_tf);
+  ucg.clearScreen();
+
+  startSound();
+  menu();
+}
+
+// =================================================
+//                        LOOP
+// =================================================
+
+void loop() {
+  int direction=joyDirection(JOY_Y);
+
+  if (direction!=0 && millis()-lastMenuMove>300) {
+    selected+=direction;
+
+    if (selected<0) selected=2;
+    if (selected>2) selected=0;
+
+    menu();
+    moveSound();
+    lastMenuMove=millis();
+  }
+
+  if (buttonPressed()) {
+    waitRelease();
+    clickSound();
+
+    switch (selected) {
+      case 0: dinoGame(); break;
+      case 1: flappyGame(); break;
+      case 2: snakeGame(); break;
+    }
+
+    menu();
+  }
+}
