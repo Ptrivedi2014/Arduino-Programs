@@ -1,0 +1,1842 @@
+8 in 1 game
+
+Games included
+dino game
+flappy duck 
+snake game
+space shooter
+Ping pong
+Tic Tac Toe
+3d racing
+Pac-man
+
+Components needed
+Arduino UNO	                x 1
+Tft screen (1.8 tft spi)	x 1
+passive buzzer                  x 1
+joystick module                 x 1
+male to male wires
+female to male wires
+
+Connections
+1. TFT display (ST7735)
+TFT pin Arduino Uno
+VCC	 3.3V*
+GND	 GND
+CS	 D10
+RESET	 D7
+A0 / DC	 D8
+SDA	 D11
+SCK	 D13
+LED	 5v
+2. Joystick module
+Joystick pin Arduino Uno
+GND	 GND
++5V	 5V
+VRx	 A0
+VRy	 A1
+SW	 D2
+3. Buzzer
+Buzzer pin Arduino Uno
+Positive	 (+) D3
+Negative	 (-) GND
+
+Controls
+joystick up to go up
+joystick down to go down
+joystick press to select
+joystick up to shoot
+
+Complete Code
+
+
+#include <SPI.h>
+#include <Ucglib.h>
+#include <EEPROM.h>
+
+// ================= TFT PINS =================
+#define TFT_CS 10
+#define TFT_DC 8
+#define TFT_RST 7
+
+Ucglib_ST7735_18x128x160_HWSPI ucg(TFT_DC, TFT_CS, TFT_RST);
+
+// ================= CONTROLS =================
+#define JOY_X A0
+#define JOY_Y A1
+#define JOY_SW 2
+#define BUZZER 3
+
+#define LOW_LIMIT 250
+#define HIGH_LIMIT 800
+
+// ================= COLOURS =================
+#define BLACK 0
+#define WHITE 1
+#define GREEN 2
+#define RED 3
+#define YELLOW 4
+#define BLUE 5
+#define CYAN 6
+#define ORANGE 7
+#define PURPLE 8
+
+// ================= EEPROM =================
+#define DINO_EEPROM 0
+#define FLAPPY_EEPROM 2
+#define SNAKE_EEPROM 4
+#define SPACE_EEPROM 6
+#define PONG_EEPROM 8
+#define RACE_EEPROM 10
+#define PACMAN_EEPROM 12
+
+// ================= GLOBALS =================
+unsigned long lastMenuMove = 0;
+unsigned long joySoundTime = 0;
+
+int selected = 0;
+int menuTop = 0;
+
+const int GAME_COUNT = 8;
+const int MENU_VISIBLE = 7;
+
+// ================= DISPLAY =================
+void setColour(int c) {
+  switch (c) {
+    case BLACK:  ucg.setColor(0,0,0); break;
+    case WHITE:  ucg.setColor(255,255,255); break;
+    case GREEN:  ucg.setColor(0,255,0); break;
+    case RED:    ucg.setColor(255,0,0); break;
+    case YELLOW: ucg.setColor(255,220,0); break;
+    case BLUE:   ucg.setColor(0,80,255); break;
+    case CYAN:   ucg.setColor(0,220,255); break;
+    case ORANGE: ucg.setColor(255,130,0); break;
+    case PURPLE: ucg.setColor(170,50,255); break;
+  }
+}
+
+void box(int x,int y,int w,int h,int c) {
+  if (w <= 0 || h <= 0) return;
+  setColour(c);
+  ucg.drawBox(x,y,w,h);
+}
+
+void frameBox(int x,int y,int w,int h,int c) {
+  setColour(c);
+  ucg.drawFrame(x,y,w,h);
+}
+
+void line(int x1,int y1,int x2,int y2,int c) {
+  setColour(c);
+  ucg.drawLine(x1,y1,x2,y2);
+}
+
+void disc(int x,int y,int r,int c) {
+  setColour(c);
+  ucg.drawDisc(x,y,r,UCG_DRAW_ALL);
+}
+
+void writeText(int x,int y,const char *s,int c=WHITE) {
+  setColour(c);
+  ucg.setFont(ucg_font_6x10_tf);
+  ucg.drawString(x,y,0,s);
+}
+
+void writeNumber(int x,int y,const char *label,int value,int c=YELLOW) {
+  char b[25];
+  sprintf(b,"%s%d",label,value);
+  writeText(x,y,b,c);
+}
+
+// ================= SOUND =================
+void clickSound() {
+  tone(BUZZER,1600,25);
+}
+
+void moveSound() {
+  if (millis()-joySoundTime > 100) {
+    tone(BUZZER,1800,15);
+    joySoundTime=millis();
+  }
+}
+
+void jumpSound() {
+  tone(BUZZER,750,70);
+}
+
+void scoreSound() {
+  tone(BUZZER,1100,60);
+}
+
+void shootSound() {
+  tone(BUZZER,1500,35);
+}
+
+void explosionSound() {
+  tone(BUZZER,250,120);
+}
+
+void startSound() {
+  tone(BUZZER,500,100);
+  delay(120);
+  tone(BUZZER,750,100);
+  delay(120);
+  tone(BUZZER,1000,150);
+  delay(170);
+  tone(BUZZER,1400,200);
+  delay(200);
+  noTone(BUZZER);
+}
+
+// ================= BUTTON =================
+bool buttonPressed() {
+  static bool oldState=HIGH;
+  bool state=digitalRead(JOY_SW);
+
+  if (oldState==HIGH && state==LOW) {
+    oldState=LOW;
+    delay(25);
+    return true;
+  }
+
+  oldState=state;
+  return false;
+}
+
+void waitRelease() {
+  while (digitalRead(JOY_SW)==LOW) delay(10);
+  delay(100);
+}
+
+int joyDirection(int pin) {
+  int value=analogRead(pin);
+
+  if (value<LOW_LIMIT) return -1;
+  if (value>HIGH_LIMIT) return 1;
+
+  return 0;
+}
+
+// ================= SCORE SYSTEM =================
+int readHighScore(int address) {
+  int value;
+  EEPROM.get(address,value);
+
+  if (value<0 || value>9999) {
+    value=0;
+    EEPROM.put(address,value);
+  }
+
+  return value;
+}
+
+void saveHighScore(int address,int score) {
+  int oldScore=readHighScore(address);
+
+  if (score>oldScore) {
+    EEPROM.put(address,score);
+  }
+}
+
+void drawScore(int score,int highScore) {
+  char b[30];
+  sprintf(b,"S:%d BEST:%d",score,highScore);
+  box(0,0,128,16,BLACK);
+  writeText(3,12,b,YELLOW);
+}
+
+void showGameOver(int score,int address) {
+  saveHighScore(address,score);
+  int best=readHighScore(address);
+
+  tone(BUZZER,900,160);
+  delay(180);
+  tone(BUZZER,650,180);
+  delay(200);
+  tone(BUZZER,400,250);
+  delay(270);
+  noTone(BUZZER);
+
+  ucg.clearScreen();
+
+  writeText(25,48,"GAME OVER",RED);
+  writeNumber(30,72,"SCORE: ",score,YELLOW);
+  writeNumber(30,90,"BEST: ",best,CYAN);
+  writeText(12,120,"PRESS TO MENU",WHITE);
+
+  delay(1000);
+}
+
+void startScreen(const char *name) {
+  ucg.clearScreen();
+  writeText(30,15,name,CYAN);
+  writeText(10,151,"PRESS TO EXIT",YELLOW);
+  startSound();
+}
+
+// ================= MENU =================
+const char *games[] = {
+  "DINO RUN",
+  "FLAPPY DUCK",
+  "SNAKE",
+  "SPACE SHOOTER",
+  "PING PONG",
+  "TIC TAC TOE",
+  "3D RACING",
+  "PAC-MAN"
+};
+
+void drawMenuItem(int index, bool highlighted) {
+  int slot = index - menuTop;
+
+  if (slot < 0 || slot >= MENU_VISIBLE) return;
+  if (index < 0 || index >= GAME_COUNT) return;
+
+  int y = 35 + slot * 17;
+
+  box(8, y-11, 112, 14, BLACK);
+
+  if (highlighted) {
+    box(8, y-11, 112, 14, BLUE);
+    writeText(15, y, games[index], YELLOW);
+  } else {
+    writeText(15, y, games[index], WHITE);
+  }
+}
+
+void drawMenuWindow() {
+  box(0, 25, 128, 126, BLACK);
+
+  for (int slot=0; slot<MENU_VISIBLE; slot++) {
+    int index = menuTop + slot;
+
+    if (index < GAME_COUNT) {
+      drawMenuItem(index, index == selected);
+    }
+  }
+
+  if (menuTop > 0) {
+    writeText(116, 34, "^", CYAN);
+  }
+
+  if (menuTop + MENU_VISIBLE < GAME_COUNT) {
+    writeText(116, 145, "v", CYAN);
+  }
+}
+
+void menu() {
+  ucg.clearScreen();
+  box(0,0,128,160,BLACK);
+
+  writeText(25,14,"ARDUINO ARCADE",CYAN);
+  line(5,21,122,21,WHITE);
+
+  menuTop = selected;
+
+  if (menuTop > GAME_COUNT-MENU_VISIBLE) {
+    menuTop = GAME_COUNT-MENU_VISIBLE;
+  }
+
+  if (menuTop < 0) menuTop=0;
+
+  drawMenuWindow();
+  writeText(5,155,"UP/DOWN SELECT",GREEN);
+}
+
+// =================================================
+//                       DINO RUN
+// =================================================
+void dinoGame() {
+  startScreen("DINO RUN");
+
+  int score=0;
+  int best=readHighScore(DINO_EEPROM);
+
+  int dx=20;
+  int dy=112;
+  int obstacleX=125;
+  int velocity=0;
+
+  bool jumping=false;
+  bool passed=false;
+
+  ucg.clearScreen();
+  drawScore(score,best);
+  line(0,130,127,130,WHITE);
+  box(dx,dy,12,15,GREEN);
+  box(obstacleX,112,8,18,RED);
+
+  while (true) {
+    if (buttonPressed()) {
+      waitRelease();
+      saveHighScore(DINO_EEPROM,score);
+      return;
+    }
+
+    if (joyDirection(JOY_Y)==-1 && !jumping) {
+      velocity=-7;
+      jumping=true;
+      jumpSound();
+    }
+
+    box(dx,dy,12,15,BLACK);
+
+    if (jumping) {
+      dy+=velocity;
+      velocity+=1.25;
+
+      if (dy>=112) {
+        dy=112;
+        jumping=false;
+        velocity=0;
+      }
+    }
+
+    box(obstacleX,112,8,18,BLACK);
+    obstacleX-=7;
+
+    if (!passed && obstacleX+8<dx) {
+      score++;
+      passed=true;
+      scoreSound();
+      drawScore(score,best);
+    }
+
+    if (obstacleX<0) {
+      obstacleX=128;
+      passed=false;
+    }
+
+    box(dx,dy,12,15,GREEN);
+    box(obstacleX,112,8,18,RED);
+    line(0,130,127,130,WHITE);
+
+    if (obstacleX<dx+12 && obstacleX+8>dx && dy+15>112) {
+      showGameOver(score,DINO_EEPROM);
+      return;
+    }
+
+    delay(30);
+  }
+}
+
+// =================================================
+//                     FLAPPY DUCK
+// =================================================
+void drawDuck(int x,int y) {
+  box(x+2,y+3,13,9,YELLOW);
+  box(x+9,y,7,8,YELLOW);
+  box(x+3,y+6,7,4,WHITE);
+  box(x+12,y+2,3,3,WHITE);
+  box(x+14,y+3,1,1,BLACK);
+  box(x+16,y+5,5,3,ORANGE);
+}
+
+void erasePipe(int x,int gapY) {
+  box(x,18,14,gapY-42,BLACK);
+  box(x-2,gapY-28,18,5,BLACK);
+  box(x,gapY+34,14,160-(gapY+34),BLACK);
+  box(x-2,gapY+34,18,5,BLACK);
+}
+
+void drawPipe(int x,int gapY) {
+  box(x,18,14,gapY-42,GREEN);
+  box(x-2,gapY-28,18,5,GREEN);
+  box(x,gapY+34,14,160-(gapY+34),GREEN);
+  box(x-2,gapY+34,18,5,GREEN);
+}
+
+void flappyGame() {
+  ucg.clearScreen();
+
+  int score=0;
+  int best=readHighScore(FLAPPY_EEPROM);
+  const int duckX=22;
+  float duckY=75;
+  float velocity=0;
+  int pipeX=128;
+  int gapY=random(75,110);
+  bool wasUp=false;
+  bool passed=false;
+  unsigned long lastFrame=millis();
+
+  box(0,0,128,160,BLACK);
+  drawScore(score,best);
+  drawPipe(pipeX,gapY);
+  drawDuck(duckX,(int)duckY);
+
+  while(true) {
+    if(buttonPressed()) {
+      waitRelease();
+      saveHighScore(FLAPPY_EEPROM,score);
+      return;
+    }
+
+    bool upPressed=(analogRead(JOY_Y)<LOW_LIMIT);
+
+    if(upPressed) {
+      velocity=-3.2;
+      if(!wasUp) tone(BUZZER,950,35);
+    }
+
+    wasUp=upPressed;
+
+    if(millis()-lastFrame<22) continue;
+    lastFrame=millis();
+
+    int oldDuckY=(int)duckY;
+    int oldPipeX=pipeX;
+    int oldGapY=gapY;
+
+    box(duckX,oldDuckY,22,13,BLACK);
+    erasePipe(oldPipeX,oldGapY);
+
+    if(!upPressed) velocity+=0.85;
+    if(velocity>5.5) velocity=5.5;
+    if(velocity<-3.2) velocity=-3.2;
+
+    duckY+=velocity;
+    pipeX-=5;
+
+    if(!passed && oldPipeX>=duckX+21 && pipeX<duckX+21) {
+      score++;
+      passed=true;
+      scoreSound();
+      drawScore(score,best);
+    }
+
+    if(pipeX<-18) {
+      pipeX=128;
+      gapY=random(75,110);
+      passed=false;
+    }
+
+    drawPipe(pipeX,gapY);
+    drawDuck(duckX,(int)duckY);
+
+    if(duckY<18 || duckY+13>160) {
+      showGameOver(score,FLAPPY_EEPROM);
+      return;
+    }
+
+    if(duckX+21>pipeX && duckX<pipeX+14) {
+      if(duckY<gapY-24 || duckY+13>gapY+34) {
+        showGameOver(score,FLAPPY_EEPROM);
+        return;
+      }
+    }
+  }
+}
+
+// =================================================
+//                       SNAKE
+// =================================================
+#define CELL 8
+#define COLS 16
+#define ROWS 17
+#define GRID_Y 16
+
+int snakeX[100];
+int snakeY[100];
+int snakeLength;
+
+int foodX,foodY;
+int dirX,dirY;
+
+void drawCell(int x,int y,int c) {
+  box(x*CELL,y*CELL+GRID_Y,CELL-1,CELL-1,c);
+}
+
+bool snakeOccupies(int x,int y) {
+  for (int i=0;i<snakeLength;i++) {
+    if (snakeX[i]==x && snakeY[i]==y) return true;
+  }
+  return false;
+}
+
+bool newFood() {
+  for (int attempts=0;attempts<200;attempts++) {
+    foodX=random(3,COLS-3);
+    foodY=random(3,ROWS-3);
+
+    if (!snakeOccupies(foodX,foodY)) return true;
+  }
+
+  for (int y=0;y<ROWS;y++) {
+    for (int x=0;x<COLS;x++) {
+      if (!snakeOccupies(x,y)) {
+        foodX=x;
+        foodY=y;
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+void snakeGame() {
+  ucg.clearScreen();
+
+  int score=0;
+  int best=readHighScore(SNAKE_EEPROM);
+
+  snakeLength=3;
+  dirX=1;
+  dirY=0;
+
+  drawScore(score,best);
+
+  for (int i=0;i<snakeLength;i++) {
+    snakeX[i]=5-i;
+    snakeY[i]=8;
+    drawCell(snakeX[i],snakeY[i],GREEN);
+  }
+
+  if (!newFood()) {
+    showGameOver(score,SNAKE_EEPROM);
+    return;
+  }
+
+  drawCell(foodX,foodY,RED);
+
+  while (true) {
+    if (buttonPressed()) {
+      waitRelease();
+      saveHighScore(SNAKE_EEPROM,score);
+      return;
+    }
+
+    int x=joyDirection(JOY_X);
+    int y=joyDirection(JOY_Y);
+
+    if (x==-1 && dirX==0) {
+      dirX=-1; dirY=0; moveSound();
+    }
+    else if (x==1 && dirX==0) {
+      dirX=1; dirY=0; moveSound();
+    }
+    else if (y==-1 && dirY==0) {
+      dirX=0; dirY=-1; moveSound();
+    }
+    else if (y==1 && dirY==0) {
+      dirX=0; dirY=1; moveSound();
+    }
+
+    int nx=snakeX[0]+dirX;
+    int ny=snakeY[0]+dirY;
+
+    if (nx<0 || nx>=COLS || ny<0 || ny>=ROWS) {
+      showGameOver(score,SNAKE_EEPROM);
+      return;
+    }
+
+    bool ate=(nx==foodX && ny==foodY);
+    int checkLength=ate?snakeLength:snakeLength-1;
+
+    for (int i=0;i<checkLength;i++) {
+      if (nx==snakeX[i] && ny==snakeY[i]) {
+        showGameOver(score,SNAKE_EEPROM);
+        return;
+      }
+    }
+
+    if (!ate) {
+      drawCell(snakeX[snakeLength-1],snakeY[snakeLength-1],BLACK);
+    }
+    else if (snakeLength<99) {
+      snakeLength++;
+      score++;
+      scoreSound();
+      drawScore(score,best);
+    }
+
+    for (int i=snakeLength-1;i>0;i--) {
+      snakeX[i]=snakeX[i-1];
+      snakeY[i]=snakeY[i-1];
+    }
+
+    snakeX[0]=nx;
+    snakeY[0]=ny;
+
+    drawCell(nx,ny,GREEN);
+
+    if (ate) {
+      if (!newFood()) {
+        showGameOver(score,SNAKE_EEPROM);
+        return;
+      }
+      drawCell(foodX,foodY,RED);
+    }
+
+    delay(140);
+  }
+}
+
+// =================================================
+//                   SPACE SHOOTER
+// =================================================
+#define BULLETS 4
+#define ENEMIES 4
+
+int bulletX[BULLETS];
+int bulletY[BULLETS];
+bool bulletActive[BULLETS];
+
+int enemyX[ENEMIES];
+int enemyY[ENEMIES];
+bool enemyActive[ENEMIES];
+
+void drawShip(int x,int y,int c) {
+  box(x+5,y,5,5,c);
+  box(x+2,y+5,11,5,c);
+  box(x,y+10,15,4,c);
+  box(x+5,y+10,5,4,YELLOW);
+}
+
+void drawEnemy(int x,int y) {
+  box(x+2,y,8,4,RED);
+  box(x,y+4,12,6,ORANGE);
+  box(x+2,y+10,8,3,RED);
+  box(x+3,y+4,2,2,WHITE);
+  box(x+7,y+4,2,2,WHITE);
+}
+
+void spaceGame() {
+  ucg.clearScreen();
+
+  int score=0;
+  int best=readHighScore(SPACE_EEPROM);
+  int lives=3;
+
+  int shipX=56;
+  int shipY=133;
+
+  unsigned long lastFrame=0;
+  unsigned long lastShot=0;
+
+  for (int i=0;i<BULLETS;i++) bulletActive[i]=false;
+  for (int i=0;i<ENEMIES;i++) enemyActive[i]=false;
+
+  box(0,0,128,160,BLACK);
+  drawScore(score,best);
+
+  for (int i=0;i<15;i++) {
+    int sx=random(0,128);
+    int sy=random(18,125);
+    box(sx,sy,1,1,WHITE);
+  }
+
+  drawShip(shipX,shipY,CYAN);
+
+  while (true) {
+    if (buttonPressed()) {
+      waitRelease();
+      saveHighScore(SPACE_EEPROM,score);
+      return;
+    }
+
+    int direction=joyDirection(JOY_X);
+    if (direction!=0) {
+      box(shipX,shipY,15,17,BLACK);
+      shipX+=direction*4;
+      shipX=constrain(shipX,0,113);
+      drawShip(shipX,shipY,CYAN);
+    }
+
+    if (analogRead(JOY_Y)<LOW_LIMIT &&
+        millis()-lastShot>180) {
+
+      for (int i=0;i<BULLETS;i++) {
+        if (!bulletActive[i]) {
+          bulletActive[i]=true;
+          bulletX[i]=shipX+7;
+          bulletY[i]=shipY-3;
+          shootSound();
+          lastShot=millis();
+          break;
+        }
+      }
+    }
+
+    if (millis()-lastFrame<30) continue;
+    lastFrame=millis();
+
+    for (int i=0;i<BULLETS;i++) {
+      if (bulletActive[i]) {
+        box(bulletX[i],bulletY[i],2,6,BLACK);
+        bulletY[i]-=6;
+
+        if (bulletY[i]<17) {
+          bulletActive[i]=false;
+        } else {
+          box(bulletX[i],bulletY[i],2,6,YELLOW);
+        }
+      }
+    }
+
+    for (int i=0;i<ENEMIES;i++) {
+      if (!enemyActive[i] && random(0,30)==0) {
+        enemyActive[i]=true;
+        enemyX[i]=random(5,110);
+        enemyY[i]=18;
+      }
+    }
+
+    for (int i=0;i<ENEMIES;i++) {
+      if (!enemyActive[i]) continue;
+
+      box(enemyX[i],enemyY[i],12,13,BLACK);
+      enemyY[i]+=3;
+
+      if (enemyY[i]>145) {
+        enemyActive[i]=false;
+        lives--;
+        explosionSound();
+      } else {
+        drawEnemy(enemyX[i],enemyY[i]);
+      }
+
+      for (int j=0;j<BULLETS;j++) {
+        if (enemyActive[i] && bulletActive[j] &&
+            bulletX[j]>=enemyX[i] &&
+            bulletX[j]<=enemyX[i]+12 &&
+            bulletY[j]<=enemyY[i]+13 &&
+            bulletY[j]>=enemyY[i]) {
+
+          bulletActive[j]=false;
+          enemyActive[i]=false;
+
+          box(enemyX[i],enemyY[i],12,13,BLACK);
+
+          score++;
+          scoreSound();
+          drawScore(score,best);
+        }
+      }
+
+      if (enemyActive[i] &&
+          enemyX[i]<shipX+15 &&
+          enemyX[i]+12>shipX &&
+          enemyY[i]+13>shipY) {
+
+        enemyActive[i]=false;
+        lives--;
+        explosionSound();
+      }
+    }
+
+    writeNumber(3,157,"LIVES:",lives,CYAN);
+
+    if (lives<=0) {
+      showGameOver(score,SPACE_EEPROM);
+      return;
+    }
+
+    drawShip(shipX,shipY,CYAN);
+  }
+}
+
+// =================================================
+//                       PING PONG
+// =================================================
+void pongGame() {
+  startScreen("PING PONG");
+
+  const int paddleY=143;
+  const int paddleW=32;
+  const int paddleH=5;
+  const int ballR=3;
+  const int leftWall=2;
+  const int rightWall=126;
+  const int topWall=22;
+
+  int paddleX=48;
+  int drawnPaddleX=48;
+  float ballX=64;
+  float ballY=48;
+  float ballVX=1.4;
+  float ballVY=2.2;
+  int score=0;
+  int best=readHighScore(PONG_EEPROM);
+  unsigned long lastFrame=0;
+  unsigned long lastPaddleMove=0;
+
+  box(0,0,128,160,BLACK);
+  drawScore(score,best);
+  line(leftWall,topWall,leftWall,139,WHITE);
+  line(rightWall,topWall,rightWall,139,WHITE);
+  box(paddleX,paddleY,paddleW,paddleH,CYAN);
+  disc((int)ballX,(int)ballY,ballR,YELLOW);
+  writeText(22,12,"MOVE LEFT/RIGHT",GREEN);
+
+  while (true) {
+    if (buttonPressed()) {
+      waitRelease();
+      saveHighScore(PONG_EEPROM,score);
+      return;
+    }
+
+    int direction=joyDirection(JOY_X);
+    if (direction!=0 && millis()-lastPaddleMove>=35) {
+      paddleX+=direction*4;
+      paddleX=constrain(paddleX,leftWall+1,rightWall-paddleW);
+      lastPaddleMove=millis();
+    }
+
+    if (millis()-lastFrame<25) continue;
+    lastFrame=millis();
+
+    box(drawnPaddleX,paddleY,paddleW,paddleH,BLACK);
+    box((int)ballX-ballR-1,(int)ballY-ballR-1,
+        ballR*2+3,ballR*2+3,BLACK);
+
+    ballX+=ballVX;
+    ballY+=ballVY;
+
+    if (ballX-ballR<=leftWall) {
+      ballX=leftWall+ballR;
+      ballVX=fabs(ballVX);
+      tone(BUZZER,1200,20);
+    }
+    if (ballX+ballR>=rightWall) {
+      ballX=rightWall-ballR;
+      ballVX=-fabs(ballVX);
+      tone(BUZZER,1200,20);
+    }
+
+    if (ballY-ballR<=topWall) {
+      ballY=topWall+ballR;
+      ballVY=fabs(ballVY);
+      tone(BUZZER,900,20);
+    }
+
+    if (ballVY>0 &&
+        ballY+ballR>=paddleY &&
+        ballY-ballR<=paddleY+paddleH &&
+        ballX>=paddleX-ballR &&
+        ballX<=paddleX+paddleW+ballR) {
+
+      ballY=paddleY-ballR;
+      ballVY=-fabs(ballVY)-0.12;
+      if (ballVY<-4.5) ballVY=-4.5;
+
+      float hitOffset=(ballX-(paddleX+paddleW/2.0))/(paddleW/2.0);
+      ballVX+=hitOffset*0.7;
+      if (ballVX>4.0) ballVX=4.0;
+      if (ballVX<-4.0) ballVX=-4.0;
+
+      score++;
+      scoreSound();
+      drawScore(score,best);
+    }
+
+    if (ballY-ballR>159) {
+      showGameOver(score,PONG_EEPROM);
+      return;
+    }
+
+    box(paddleX,paddleY,paddleW,paddleH,CYAN);
+    drawnPaddleX=paddleX;
+    disc((int)ballX,(int)ballY,ballR,YELLOW);
+  }
+}
+
+// =================================================
+//                  TIC TAC TOE vs COMPUTER
+// =================================================
+char tttBoard[9];
+int tttCursor = 4;
+int tttLastComputerMove = -1;
+
+const int TTT_X = 19;
+const int TTT_Y = 39;
+const int TTT_CELL = 30;
+
+void drawTTTMark(int index, char mark) {
+  int col = index % 3;
+  int row = index / 3;
+  int cx = TTT_X + col * TTT_CELL + TTT_CELL / 2;
+  int cy = TTT_Y + row * TTT_CELL + TTT_CELL / 2;
+
+  if (mark == 'X') {
+    line(cx-7,cy-7,cx+7,cy+7,CYAN);
+    line(cx+7,cy-7,cx-7,cy+7,CYAN);
+  } else if (mark == 'O') {
+    setColour(ORANGE);
+    ucg.drawCircle(cx,cy,8,UCG_DRAW_ALL);
+  }
+}
+
+void drawTTTCell(int index, bool highlight) {
+  int col=index%3;
+  int row=index/3;
+  int x=TTT_X+col*TTT_CELL;
+  int y=TTT_Y+row*TTT_CELL;
+
+  box(x+2,y+2,TTT_CELL-4,TTT_CELL-4,BLACK);
+
+  if (tttBoard[index]=='X' || tttBoard[index]=='O') {
+    drawTTTMark(index,tttBoard[index]);
+  }
+
+  if (highlight && tttBoard[index]==' ') {
+    frameBox(x+2,y+2,TTT_CELL-4,TTT_CELL-4,GREEN);
+  }
+}
+
+void drawTTTBoard() {
+  ucg.clearScreen();
+  writeText(25,14,"TIC TAC TOE",CYAN);
+  writeText(12,29,"YOU: X     CPU: O",YELLOW);
+
+  line(TTT_X+TTT_CELL,TTT_Y,TTT_X+TTT_CELL,TTT_Y+3*TTT_CELL,WHITE);
+  line(TTT_X+2*TTT_CELL,TTT_Y,TTT_X+2*TTT_CELL,TTT_Y+3*TTT_CELL,WHITE);
+  line(TTT_X,TTT_Y+TTT_CELL,TTT_X+3*TTT_CELL,TTT_Y+TTT_CELL,WHITE);
+  line(TTT_X,TTT_Y+2*TTT_CELL,TTT_X+3*TTT_CELL,TTT_Y+2*TTT_CELL,WHITE);
+
+  for (int i=0;i<9;i++) {
+    if (tttBoard[i]=='X' || tttBoard[i]=='O') {
+      drawTTTMark(i,tttBoard[i]);
+    }
+  }
+
+  drawTTTCell(tttCursor,true);
+
+  writeText(5,145,"MOVE: JOYSTICK  PLACE: PRESS",GREEN);
+  writeText(5,157,"PRESS AFTER GAME: MENU",YELLOW);
+}
+
+char tttWinner() {
+  const byte wins[8][3] = {
+    {0,1,2},{3,4,5},{6,7,8},
+    {0,3,6},{1,4,7},{2,5,8},
+    {0,4,8},{2,4,6}
+  };
+
+  for (byte i=0;i<8;i++) {
+    char a=tttBoard[wins[i][0]];
+    if (a!=' ' && a==tttBoard[wins[i][1]] &&
+        a==tttBoard[wins[i][2]]) return a;
+  }
+
+  for (byte i=0;i<9;i++) {
+    if (tttBoard[i]==' ') return ' ';
+  }
+
+  return 'D';
+}
+
+int tttMinimax(bool computerTurn, int depth) {
+  char result=tttWinner();
+
+  if (result=='O') return 10-depth;
+  if (result=='X') return depth-10;
+  if (result=='D') return 0;
+
+  if (computerTurn) {
+    int best=-1000;
+
+    for (byte i=0;i<9;i++) {
+      if (tttBoard[i]==' ') {
+        tttBoard[i]='O';
+        int score=tttMinimax(false,depth+1);
+        tttBoard[i]=' ';
+        if (score>best) best=score;
+      }
+    }
+
+    return best;
+  } else {
+    int best=1000;
+
+    for (byte i=0;i<9;i++) {
+      if (tttBoard[i]==' ') {
+        tttBoard[i]='X';
+        int score=tttMinimax(true,depth+1);
+        tttBoard[i]=' ';
+        if (score<best) best=score;
+      }
+    }
+
+    return best;
+  }
+}
+
+void tttComputerMove() {
+  int bestScore=-1000;
+  int bestMove=-1;
+  byte tiedMoves[9];
+  byte tieCount=0;
+
+  for (byte i=0;i<9;i++) {
+    if (tttBoard[i]==' ') {
+      tttBoard[i]='O';
+      int score=tttMinimax(false,0);
+      tttBoard[i]=' ';
+
+      if (score>bestScore) {
+        bestScore=score;
+        tieCount=0;
+        tiedMoves[tieCount++]=i;
+      } else if (score==bestScore) {
+        tiedMoves[tieCount++]=i;
+      }
+    }
+  }
+
+  tttLastComputerMove=-1;
+
+  if (tieCount>0) {
+    bestMove=tiedMoves[random(tieCount)];
+    tttLastComputerMove=bestMove;
+    tttBoard[bestMove]='O';
+    tone(BUZZER,1100,65);
+  }
+}
+
+void tttShowResult(char result) {
+  ucg.clearScreen();
+
+  if (result=='X') {
+    writeText(30,48,"YOU WIN!",GREEN);
+    tone(BUZZER,1200,100);
+    delay(130);
+    tone(BUZZER,1600,140);
+    delay(170);
+  } else if (result=='O') {
+    writeText(20,48,"COMPUTER WINS",RED);
+    tone(BUZZER,500,180);
+    delay(220);
+    tone(BUZZER,300,250);
+    delay(270);
+  } else {
+    writeText(43,48,"DRAW!",YELLOW);
+    tone(BUZZER,900,100);
+    delay(130);
+  }
+
+  writeText(12,83,"PRESS TO RETURN",WHITE);
+  writeText(18,101,"TO ARCADE MENU",CYAN);
+
+  waitRelease();
+  while (!buttonPressed()) delay(10);
+  waitRelease();
+}
+
+void ticTacToeGame() {
+  for (byte i=0;i<9;i++) tttBoard[i]=' ';
+  tttCursor=4;
+  drawTTTBoard();
+
+  unsigned long lastTTTMove=0;
+  bool finished=false;
+
+  while (!finished) {
+    int x=joyDirection(JOY_X);
+    int y=joyDirection(JOY_Y);
+
+    if (millis()-lastTTTMove>170) {
+      int oldCursor=tttCursor;
+
+      if (x==-1 && tttCursor%3>0) tttCursor--;
+      else if (x==1 && tttCursor%3<2) tttCursor++;
+      else if (y==-1 && tttCursor/3>0) tttCursor-=3;
+      else if (y==1 && tttCursor/3<2) tttCursor+=3;
+
+      if (oldCursor!=tttCursor) {
+        moveSound();
+        lastTTTMove=millis();
+        drawTTTCell(oldCursor,false);
+        drawTTTCell(tttCursor,true);
+      }
+    }
+
+    if (digitalRead(JOY_SW)==LOW &&
+        tttBoard[tttCursor]==' ') {
+
+      delay(25);
+
+      if (digitalRead(JOY_SW)==LOW) {
+        tttBoard[tttCursor]='X';
+        clickSound();
+        waitRelease();
+        drawTTTCell(tttCursor,false);
+
+        char result=tttWinner();
+
+        if (result!=' ') {
+          tttShowResult(result);
+          finished=true;
+          break;
+        }
+
+        tttComputerMove();
+
+        if (tttLastComputerMove>=0) {
+          drawTTTCell(tttLastComputerMove,
+                      tttLastComputerMove==tttCursor);
+        }
+
+        drawTTTCell(tttCursor,true);
+
+        result=tttWinner();
+
+        if (result!=' ') {
+          tttShowResult(result);
+          finished=true;
+          break;
+        }
+      }
+    }
+
+    delay(10);
+  }
+}
+
+// =================================================
+//                 3D-STYLE RACING GAME
+// =================================================
+
+struct RaceCar {
+  int lane;
+  int y;
+  bool active;
+};
+
+RaceCar raceTraffic[3];
+
+int racePlayerX, racePlayerOldX;
+int raceScore, raceLevel, racePassed;
+
+unsigned long raceLastFrame, raceLastSpawn;
+
+int raceLaneX(int lane, int y) {
+  int halfWidth = 18 + (y * 36) / 150;
+  int center = 64;
+
+  if (lane==0) return center-halfWidth/2;
+  if (lane==1) return center;
+  return center+halfWidth/2;
+}
+
+void raceDrawRoad() {
+  ucg.clearScreen();
+
+  box(0,0,128,160,GREEN);
+
+  for(int y=18;y<160;y++) {
+    int halfWidth=18+(y*36)/150;
+    int left=64-halfWidth;
+    int right=64+halfWidth;
+
+    box(left,y,right-left+1,1,BLACK);
+    box(left,y,1,1,WHITE);
+    box(right,y,1,1,WHITE);
+
+    if((y/9)%2==0) {
+      int laneLeft=64-halfWidth/3;
+      int laneRight=64+halfWidth/3;
+      box(laneLeft,y,1,1,YELLOW);
+      box(laneRight,y,1,1,YELLOW);
+    }
+  }
+
+  writeText(4,12,"3D RACING",CYAN);
+  writeText(88,12,"LV:1",YELLOW);
+}
+
+void raceDrawCar(int x,int y,int colour) {
+  box(x-6,y-8,12,18,colour);
+  box(x-4,y-6,8,5,CYAN);
+  box(x-4,y+2,8,4,BLACK);
+  box(x-8,y-5,2,5,WHITE);
+  box(x+6,y-5,2,5,WHITE);
+  box(x-8,y+5,2,5,WHITE);
+  box(x+6,y+5,2,5,WHITE);
+}
+
+void raceDrawPlayer() {
+  raceDrawCar(racePlayerX,137,RED);
+  box(racePlayerX-3,130,6,4,YELLOW);
+}
+
+void raceDrawHUD() {
+  box(0,0,128,16,BLACK);
+  writeNumber(3,12,"SCORE:",raceScore,YELLOW);
+  writeNumber(83,12,"LV:",raceLevel,CYAN);
+}
+
+void raceRestoreBackground(int x,int y,int w,int h) {
+  int x1=max(0,x);
+  int x2=min(127,x+w-1);
+  int y1=max(18,y);
+  int y2=min(159,y+h-1);
+
+  for(int yy=y1;yy<=y2;yy++) {
+    int halfWidth=18+(yy*36)/150;
+    int left=64-halfWidth;
+    int right=64+halfWidth;
+
+    int leftGrassEnd=min(x2,left-1);
+    if(x1<=leftGrassEnd) {
+      box(x1,yy,leftGrassEnd-x1+1,1,GREEN);
+    }
+
+    int roadStart=max(x1,left);
+    int roadEnd=min(x2,right);
+
+    if(roadStart<=roadEnd) {
+      box(roadStart,yy,roadEnd-roadStart+1,1,BLACK);
+    }
+
+    int rightGrassStart=max(x1,right+1);
+    if(rightGrassStart<=x2) {
+      box(rightGrassStart,yy,x2-rightGrassStart+1,1,GREEN);
+    }
+
+    if(left>=x1 && left<=x2) box(left,yy,1,1,WHITE);
+    if(right>=x1 && right<=x2) box(right,yy,1,1,WHITE);
+
+    if((yy/9)%2==0) {
+      int laneLeft=64-halfWidth/3;
+      int laneRight=64+halfWidth/3;
+
+      if(laneLeft>=x1 && laneLeft<=x2) {
+        box(laneLeft,yy,1,1,YELLOW);
+      }
+
+      if(laneRight>=x1 && laneRight<=x2) {
+        box(laneRight,yy,1,1,YELLOW);
+      }
+    }
+  }
+}
+
+void raceEraseCar(int x,int y) {
+  raceRestoreBackground(x-9,y-10,18,22);
+}
+
+void threeDRacingGame() {
+  raceScore=0;
+  raceLevel=1;
+  racePassed=0;
+
+  racePlayerX=64;
+  racePlayerOldX=64;
+
+  raceLastFrame=0;
+  raceLastSpawn=millis();
+
+  for(byte i=0;i<3;i++) raceTraffic[i].active=false;
+
+  waitRelease();
+
+  raceDrawRoad();
+  raceDrawHUD();
+  raceDrawPlayer();
+
+  while(true) {
+    if(buttonPressed()) {
+      waitRelease();
+      break;
+    }
+
+    if(millis()-raceLastFrame<22) continue;
+    raceLastFrame=millis();
+
+    int steer=joyDirection(JOY_X);
+
+    if(steer<0) racePlayerX-=6;
+    if(steer>0) racePlayerX+=6;
+
+    if(racePlayerX<22) racePlayerX=22;
+    if(racePlayerX>106) racePlayerX=106;
+
+    int throttle=joyDirection(JOY_Y);
+    int speed=3+raceLevel;
+
+    if(speed>10) speed=10;
+    if(throttle<0) speed+=4;
+    if(throttle>0) speed-=2;
+
+    speed=constrain(speed,1,14);
+
+    raceEraseCar(racePlayerOldX,137);
+
+    for(byte i=0;i<3;i++) {
+      if(raceTraffic[i].active) {
+        raceEraseCar(raceLaneX(raceTraffic[i].lane,
+                               raceTraffic[i].y),
+                     raceTraffic[i].y);
+      }
+    }
+
+    for(byte i=0;i<3;i++) {
+      if(!raceTraffic[i].active) continue;
+
+      raceTraffic[i].y+=speed;
+
+      if(raceTraffic[i].y>165) {
+        raceTraffic[i].active=false;
+        racePassed++;
+        raceScore+=10;
+
+        if(racePassed%8==0) {
+          raceLevel++;
+          tone(BUZZER,1500,70);
+        } else {
+          scoreSound();
+        }
+
+        raceDrawHUD();
+      }
+    }
+
+    unsigned long spawnGap =
+      1050-(unsigned long)(raceLevel>8?8:raceLevel)*75;
+
+    if(millis()-raceLastSpawn>spawnGap) {
+      for(byte i=0;i<3;i++) {
+        if(!raceTraffic[i].active) {
+          raceTraffic[i].active=true;
+          raceTraffic[i].lane=random(0,3);
+          raceTraffic[i].y=24;
+          raceLastSpawn=millis();
+          break;
+        }
+      }
+    }
+
+    bool crashed=false;
+
+    for(byte i=0;i<3;i++) {
+      if(raceTraffic[i].active &&
+         raceTraffic[i].y>119 &&
+         raceTraffic[i].y<151) {
+
+        int ex=raceLaneX(raceTraffic[i].lane,
+                         raceTraffic[i].y);
+
+        if(abs(ex-racePlayerX)<12) crashed=true;
+      }
+    }
+
+    if(crashed) {
+      explosionSound();
+      break;
+    }
+
+    for(byte i=0;i<3;i++) {
+      if(raceTraffic[i].active) {
+        raceDrawCar(
+          raceLaneX(raceTraffic[i].lane,raceTraffic[i].y),
+          raceTraffic[i].y,
+          (i%2)?PURPLE:BLUE
+        );
+      }
+    }
+
+    raceDrawPlayer();
+    racePlayerOldX=racePlayerX;
+  }
+
+  saveHighScore(RACE_EEPROM,raceScore);
+
+  ucg.clearScreen();
+
+  writeText(34,42,"RACE OVER",RED);
+  writeNumber(24,70,"SCORE:",raceScore,YELLOW);
+  writeNumber(24,89,"BEST:",readHighScore(RACE_EEPROM),CYAN);
+  writeNumber(24,108,"LEVEL:",raceLevel,GREEN);
+  writeText(10,135,"PRESS FOR MENU",WHITE);
+
+  waitRelease();
+  while(!buttonPressed()) delay(10);
+  waitRelease();
+}
+
+// =================================================
+//                       PAC-MAN
+// =================================================
+
+#define PM_COLS 16
+#define PM_ROWS 16
+#define PM_CELL 8
+#define PM_TOP 20
+
+const char pacMap[PM_ROWS][PM_COLS+1] = {
+  "################",
+  "#......##......#",
+  "#.##.#.##.#.##.#",
+  "#o##.#....#.##o#",
+  "#....#.##.#....#",
+  "####.#.##.#.####",
+  "#....#....#....#",
+  "#.##.######.##.#",
+  "#.##........##.#",
+  "#.##.######.##.#",
+  "#....#....#....#",
+  "####.#.##.#.####",
+  "#....#.##.#....#",
+  "#.##.#....#.##.#",
+  "#o....##......o#",
+  "################"
+};
+
+char pmMap[PM_ROWS][PM_COLS+1];
+
+int pmX, pmY;
+int pmScore, pmLives;
+int pmGhostX[3], pmGhostY[3];
+
+int pmDirection = 1;
+
+unsigned long pmLastMove = 0;
+unsigned long pmLastGhost = 0;
+unsigned long pmPowerEnd = 0;
+
+bool pmPowered = false;
+
+const int pmDX[4] = {0,1,0,-1};
+const int pmDY[4] = {-1,0,1,0};
+
+void pmDrawTile(int x,int y) {
+  if(x<0 || x>=PM_COLS || y<0 || y>=PM_ROWS) return;
+
+  int px=x*PM_CELL;
+  int py=PM_TOP+y*PM_CELL;
+
+  box(px,py,PM_CELL,PM_CELL,BLACK);
+
+  if(pmMap[y][x]=='#') {
+    box(px+1,py+1,PM_CELL-2,PM_CELL-2,BLUE);
+  }
+  else if(pmMap[y][x]=='.') {
+    disc(px+4,py+4,1,YELLOW);
+  }
+  else if(pmMap[y][x]=='o') {
+    disc(px+4,py+4,3,WHITE);
+  }
+}
+
+void pmDrawPlayer() {
+  disc(pmX*PM_CELL+4,PM_TOP+pmY*PM_CELL+4,3,YELLOW);
+}
+
+void pmDrawGhost(int i) {
+  int colours[3] = {RED,PURPLE,CYAN};
+
+  if(pmPowered && millis()<pmPowerEnd) {
+    colours[0]=CYAN;
+    colours[1]=CYAN;
+    colours[2]=CYAN;
+  }
+
+  int x=pmGhostX[i]*PM_CELL;
+  int y=PM_TOP+pmGhostY[i]*PM_CELL;
+
+  box(x+1,y+2,6,5,colours[i]);
+  disc(x+4,y+3,3,colours[i]);
+
+  box(x+2,y+2,2,2,WHITE);
+  box(x+5,y+2,2,2,WHITE);
+}
+
+bool pmWall(int x,int y) {
+  if(x<0 || x>=PM_COLS || y<0 || y>=PM_ROWS) return true;
+  return pmMap[y][x]=='#';
+}
+
+void pmDrawHUD() {
+  box(0,0,128,19,BLACK);
+  writeNumber(2,12,"S:",pmScore,YELLOW);
+  writeNumber(55,12,"L:",pmLives,CYAN);
+  writeText(92,12,"PACMAN",GREEN);
+}
+
+void pmRedrawCell(int x,int y) {
+  pmDrawTile(x,y);
+
+  for(int i=0;i<3;i++) {
+    if(pmGhostX[i]==x && pmGhostY[i]==y) {
+      pmDrawGhost(i);
+    }
+  }
+
+  if(pmX==x && pmY==y) pmDrawPlayer();
+}
+
+void pmMovePlayer(int direction) {
+  int nx=pmX+pmDX[direction];
+  int ny=pmY+pmDY[direction];
+
+  if(pmWall(nx,ny)) return;
+
+  int oldX=pmX;
+  int oldY=pmY;
+
+  pmX=nx;
+  pmY=ny;
+
+  if(pmMap[pmY][pmX]=='.') {
+    pmMap[pmY][pmX]=' ';
+    pmScore+=10;
+    scoreSound();
+  }
+  else if(pmMap[pmY][pmX]=='o') {
+    pmMap[pmY][pmX]=' ';
+    pmScore+=50;
+    pmPowered=true;
+    pmPowerEnd=millis()+5000;
+    tone(BUZZER,1300,100);
+  }
+
+  pmRedrawCell(oldX,oldY);
+  pmRedrawCell(pmX,pmY);
+  pmDrawHUD();
+}
+
+void pmMoveGhost(int i) {
+  int oldX=pmGhostX[i];
+  int oldY=pmGhostY[i];
+
+  int bestDirection=-1;
+  int bestDistance=10000;
+
+  for(int d=0;d<4;d++) {
+    int nx=oldX+pmDX[d];
+    int ny=oldY+pmDY[d];
+
+    if(pmWall(nx,ny)) continue;
+
+    int distance=abs(pmX-nx)+abs(pmY-ny);
+
+    if(random(0,5)==0) distance+=random(0,8);
+
+    if(distance<bestDistance) {
+      bestDistance=distance;
+      bestDirection=d;
+    }
+  }
+
+  if(bestDirection>=0) {
+    pmGhostX[i]=oldX+pmDX[bestDirection];
+    pmGhostY[i]=oldY+pmDY[bestDirection];
+  }
+
+  pmRedrawCell(oldX,oldY);
+  pmRedrawCell(pmGhostX[i],pmGhostY[i]);
+}
+
+bool pmDotsRemain() {
+  for(int y=0;y<PM_ROWS;y++) {
+    for(int x=0;x<PM_COLS;x++) {
+      if(pmMap[y][x]=='.' || pmMap[y][x]=='o') return true;
+    }
+  }
+
+  return false;
+}
+
+void pmDrawMaze() {
+  for(int y=0;y<PM_ROWS;y++) {
+    for(int x=0;x<PM_COLS;x++) {
+      pmDrawTile(x,y);
+    }
+  }
+}
+
+void pacmanGame() {
+  for(int y=0;y<PM_ROWS;y++) {
+    for(int x=0;x<PM_COLS;x++) {
+      pmMap[y][x]=pacMap[y][x];
+    }
+  }
+
+  pmX=1;
+  pmY=1;
+
+  pmGhostX[0]=14;
+  pmGhostY[0]=1;
+
+  pmGhostX[1]=14;
+  pmGhostY[1]=14;
+
+  pmGhostX[2]=1;
+  pmGhostY[2]=14;
+
+  pmScore=0;
+  pmLives=3;
+  pmDirection=1;
+
+  pmPowered=false;
+  pmPowerEnd=0;
+
+  pmLastMove=millis();
+  pmLastGhost=millis();
+
+  ucg.clearScreen();
+  pmDrawHUD();
+  pmDrawMaze();
+
+  pmDrawPlayer();
+
+  for(int i=0;i<3;i++) pmDrawGhost(i);
+
+  while(true) {
+    if(buttonPressed()) {
+      waitRelease();
+      saveHighScore(PACMAN_EEPROM,pmScore);
+      return;
+    }
+
+    int x=joyDirection(JOY_X);
+    int y=joyDirection(JOY_Y);
+
+    if(x==-1) pmDirection=3;
+    else if(x==1) pmDirection=1;
+    else if(y==-1) pmDirection=0;
+    else if(y==1) pmDirection=2;
+
+    if(millis()-pmLastMove>=125) {
+      pmLastMove=millis();
+      pmMovePlayer(pmDirection);
+    }
+
+    if(millis()-pmLastGhost>=350) {
+      pmLastGhost=millis();
+
+      for(int i=0;i<3;i++) {
+        pmMoveGhost(i);
+      }
+    }
+
+    if(pmPowered && millis()>pmPowerEnd) {
+      pmPowered=false;
+
+      for(int i=0;i<3;i++) {
+        pmRedrawCell(pmGhostX[i],pmGhostY[i]);
+      }
+    }
+
+    for(int i=0;i<3;i++) {
+      if(pmX==pmGhostX[i] && pmY==pmGhostY[i]) {
+        if(pmPowered) {
+          pmScore+=100;
+          scoreSound();
+
+          pmGhostX[i]=14;
+          pmGhostY[i]=14;
+
+          pmRedrawCell(pmX,pmY);
+          pmDrawHUD();
+        }
+        else {
+          pmLives--;
+          explosionSound();
+          pmDrawHUD();
+
+          if(pmLives<=0) {
+            showGameOver(pmScore,PACMAN_EEPROM);
+            return;
+          }
+
+          pmRedrawCell(pmX,pmY);
+
+          pmX=1;
+          pmY=1;
+
+          pmRedrawCell(pmX,pmY);
+
+          delay(350);
+        }
+      }
+    }
+
+    if(!pmDotsRemain()) {
+      pmScore+=500;
+      scoreSound();
+      showGameOver(pmScore,PACMAN_EEPROM);
+      return;
+    }
+
+    delay(5);
+  }
+}
+
+// =================================================
+//                       SETUP
+// =================================================
+void setup() {
+  pinMode(JOY_SW,INPUT_PULLUP);
+  pinMode(BUZZER,OUTPUT);
+
+  randomSeed(analogRead(A5) ^ micros());
+
+  ucg.begin(UCG_FONT_MODE_SOLID);
+  ucg.setFont(ucg_font_6x10_tf);
+  ucg.clearScreen();
+
+  startSound();
+  menu();
+}
+
+// =================================================
+//                        LOOP
+// =================================================
+void loop() {
+  int direction=joyDirection(JOY_Y);
+
+  if (direction!=0 && millis()-lastMenuMove>250) {
+    int oldSelected=selected;
+    int oldTop=menuTop;
+
+    selected+=direction;
+
+    if (selected<0) selected=GAME_COUNT-1;
+    if (selected>=GAME_COUNT) selected=0;
+
+    if(selected<menuTop) {
+      menuTop=selected;
+    }
+
+    if(selected>=menuTop+MENU_VISIBLE) {
+      menuTop=selected-MENU_VISIBLE+1;
+    }
+
+    if(menuTop<0) menuTop=0;
+
+    if(menuTop>GAME_COUNT-MENU_VISIBLE) {
+      menuTop=GAME_COUNT-MENU_VISIBLE;
+    }
+
+    if(oldTop!=menuTop) {
+      drawMenuWindow();
+    } else {
+      drawMenuItem(oldSelected,false);
+      drawMenuItem(selected,true);
+    }
+
+    moveSound();
+    lastMenuMove=millis();
+  }
+
+  if (buttonPressed()) {
+    waitRelease();
+    clickSound();
+
+    switch (selected) {
+      case 0: dinoGame(); break;
+      case 1: flappyGame(); break;
+      case 2: snakeGame(); break;
+      case 3: spaceGame(); break;
+      case 4: pongGame(); break;
+      case 5: ticTacToeGame(); break;
+      case 6: threeDRacingGame(); break;
+      case 7: pacmanGame(); break;
+    }
+
+    menu();
+  }
+}
