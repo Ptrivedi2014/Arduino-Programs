@@ -1,8 +1,27 @@
 Digital Keyboard
  
 Components
+Arduino uno
 tft 1.8 inch screen
 Joystick
+
+Connections
+Tft 1.8 inch screen
+vcc    3.3v
+gnd    gnd
+cs    d10
+reset    d7
+a0    d8
+sda    d11
+sck    d13
+led    5v
+
+Joystick
+gnd    gnd
++5v    5v
+vrx    A0
+vry    A1
+switch    D2
 
 Complete code
 #include <SPI.h>
