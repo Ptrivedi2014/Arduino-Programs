@@ -1,0 +1,351 @@
+Digital Keyboard
+ 
+Components
+tft 1.8 inch screen
+Joystick
+
+Complete code
+#include <SPI.h>
+#include <Ucglib.h>
+
+// TFT
+#define TFT_CS 10
+#define TFT_DC 8
+#define TFT_RST 7
+
+Ucglib_ST7735_18x128x160_HWSPI ucg(TFT_DC, TFT_CS, TFT_RST);
+
+// JOYSTICK
+#define JOY_X A0
+#define JOY_Y A1
+#define JOY_SW 2
+
+// LETTERS
+const char letters[3][10] = {
+  {'Q','W','E','R','T','Y','U','I','O','P'},
+  {'A','S','D','F','G','H','J','K','L',' '},
+  {'Z','X','C','V','B','N','M',' ',' ',' '}
+};
+
+int selectedRow = 0;
+int selectedCol = 0;
+
+bool shiftOn = true;
+
+char typedText[70] = "";
+int textLength = 0;
+
+unsigned long lastMove = 0;
+bool buttonReady = true;
+
+// SPEED
+#define MOVE_DELAY 90
+
+// COLORS
+void drawHeader() {
+  ucg.setColor(0, 15, 35);
+  ucg.drawBox(0, 0, 128, 22);
+
+  ucg.setColor(0, 220, 255);
+  ucg.drawFrame(2, 2, 124, 18);
+
+  ucg.setFont(ucg_font_6x10_tf);
+  ucg.drawString(23, 15, 0, "VIRTUAL KEYBOARD");
+}
+
+// TEXT AREA
+void drawTextArea() {
+  ucg.setColor(0, 0, 0);
+  ucg.drawBox(3, 26, 122, 42);
+
+  ucg.setColor(0, 180, 255);
+  ucg.drawFrame(3, 26, 122, 42);
+
+  ucg.setFont(ucg_font_5x8_tf);
+  ucg.setColor(0, 255, 180);
+  ucg.drawString(8, 38, 0, "TYPED TEXT:");
+
+  int start = 0;
+
+  if (textLength > 18) {
+    start = textLength - 18;
+  }
+
+  char display[19];
+  int count = textLength - start;
+
+  for (int i = 0; i < count; i++) {
+    display[i] = typedText[start + i];
+  }
+
+  display[count] = '\0';
+
+  ucg.setColor(255, 255, 255);
+  ucg.drawString(8, 56, 0, display);
+}
+
+// DRAW LETTER KEY
+void drawLetterKey(int r, int c) {
+  int x = 4 + c * 12;
+  int y = 76 + r * 17;
+
+  char k = letters[r][c];
+
+  if (k == ' ') return;
+
+  bool selected =
+    selectedRow == r && selectedCol == c;
+
+  if (selected) {
+    ucg.setColor(0, 150, 220);
+    ucg.drawBox(x, y, 11, 14);
+    ucg.setColor(255, 255, 255);
+  } else {
+    ucg.setColor(0, 30, 60);
+    ucg.drawBox(x, y, 11, 14);
+    ucg.setColor(0, 200, 255);
+    ucg.drawFrame(x, y, 11, 14);
+    ucg.setColor(0, 230, 255);
+  }
+
+  char letter[2];
+
+  if (shiftOn) {
+    letter[0] = k;
+  } else {
+    letter[0] = k + 32;
+  }
+
+  letter[1] = '\0';
+
+  ucg.setFont(ucg_font_5x8_tf);
+  ucg.drawString(x + 3, y + 10, 0, letter);
+}
+
+// DRAW BOTTOM BUTTON
+void drawControl(
+  int x, int width,
+  const char* label,
+  int col
+) {
+  int y = 132;
+
+  bool selected =
+    selectedRow == 3 && selectedCol == col;
+
+  if (selected) {
+    ucg.setColor(0, 160, 220);
+    ucg.drawBox(x, y, width, 23);
+    ucg.setColor(255, 255, 255);
+  } else {
+    ucg.setColor(0, 30, 60);
+    ucg.drawBox(x, y, width, 23);
+    ucg.setColor(0, 200, 255);
+    ucg.drawFrame(x, y, width, 23);
+    ucg.setColor(0, 230, 255);
+  }
+
+  ucg.setFont(ucg_font_5x8_tf);
+
+  int textX = x + (width - strlen(label) * 5) / 2;
+
+  if (textX < x + 2) textX = x + 2;
+
+  ucg.drawString(textX, y + 14, 0, label);
+}
+
+// DRAW KEYBOARD
+void drawKeyboard() {
+  for (int r = 0; r < 3; r++) {
+    for (int c = 0; c < 10; c++) {
+      drawLetterKey(r, c);
+    }
+  }
+
+  // SHIFT
+  drawControl(
+    3, 24,
+    shiftOn ? "SHIFT^" : "SHIFT",
+    0
+  );
+
+  // BIG SPACEBAR
+  drawControl(
+    29, 47,
+    "SPACE",
+    1
+  );
+
+  // BACKSPACE
+  drawControl(
+    78, 19,
+    "BACK",
+    2
+  );
+
+  // ENTER
+  drawControl(
+    99, 15,
+    "ENT",
+    3
+  );
+
+  // CLEAR
+  drawControl(
+    116, 11,
+    "C",
+    4
+  );
+}
+
+// TYPE ACTION
+void typeKey() {
+
+  if (selectedRow < 3) {
+    char k = letters[selectedRow][selectedCol];
+
+    if (k != ' ' && textLength < 68) {
+
+      if (!shiftOn) {
+        k = k + 32;
+      }
+
+      typedText[textLength++] = k;
+      typedText[textLength] = '\0';
+    }
+  }
+
+  else {
+    switch (selectedCol) {
+
+      case 0:
+        // SHIFT
+        shiftOn = !shiftOn;
+        break;
+
+      case 1:
+        // SPACE
+        if (textLength < 68) {
+          typedText[textLength++] = ' ';
+          typedText[textLength] = '\0';
+        }
+        break;
+
+      case 2:
+        // BACKSPACE
+        if (textLength > 0) {
+          textLength--;
+          typedText[textLength] = '\0';
+        }
+        break;
+
+      case 3:
+        // ENTER
+        if (textLength < 68) {
+          typedText[textLength++] = '\n';
+          typedText[textLength] = '\0';
+        }
+        break;
+
+      case 4:
+        // CLEAR
+        textLength = 0;
+        typedText[0] = '\0';
+        break;
+    }
+  }
+
+  drawTextArea();
+  drawKeyboard();
+}
+
+// SETUP
+void setup() {
+  pinMode(JOY_SW, INPUT_PULLUP);
+
+  ucg.begin(UCG_FONT_MODE_TRANSPARENT);
+  ucg.setFontMode(1);
+
+  ucg.clearScreen();
+
+  drawHeader();
+  drawTextArea();
+  drawKeyboard();
+}
+
+// LOOP
+void loop() {
+
+  int x = analogRead(JOY_X);
+  int y = analogRead(JOY_Y);
+
+  if (millis() - lastMove >= MOVE_DELAY) {
+
+    bool moved = false;
+
+    if (selectedRow == 3) {
+
+      if (x < 350 && selectedCol > 0) {
+        selectedCol--;
+        moved = true;
+      }
+
+      if (x > 700 && selectedCol < 4) {
+        selectedCol++;
+        moved = true;
+      }
+
+      if (y < 350) {
+        selectedRow = 2;
+        selectedCol = 4;
+        moved = true;
+      }
+    }
+
+    else {
+
+      if (x < 350 && selectedCol > 0) {
+        selectedCol--;
+        moved = true;
+      }
+
+      if (x > 700 && selectedCol < 9) {
+        selectedCol++;
+        moved = true;
+      }
+
+      if (y < 350 && selectedRow > 0) {
+        selectedRow--;
+        selectedCol = min(selectedCol, 8);
+        moved = true;
+      }
+
+      if (y > 700) {
+        if (selectedRow < 2) {
+          selectedRow++;
+          selectedCol = min(selectedCol, 8);
+        } else {
+          selectedRow = 3;
+          selectedCol = 1;
+        }
+
+        moved = true;
+      }
+    }
+
+    if (moved) {
+      lastMove = millis();
+      drawKeyboard();
+    }
+  }
+
+  // BUTTON
+  if (digitalRead(JOY_SW) == LOW && buttonReady) {
+    buttonReady = false;
+    typeKey();
+  }
+
+  if (digitalRead(JOY_SW) == HIGH) {
+    buttonReady = true;
+  }
+}
