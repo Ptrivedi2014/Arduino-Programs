@@ -1,0 +1,518 @@
+Morse terminal
+
+Functions 
+Translates English words into morse code and buzzer beeps it
+
+Components
+Arduino Uno
+tft 1.8 inch screen
+passive buzzer
+joystick
+
+Connections
+Tft 1.8 inch screen
+vcc    3.3v
+gnd    gnd
+cs    d10
+reset    d7
+a0    d8
+sda    d11
+sck    d13
+led    5v
+
+Joystick
+gnd    gnd
++5v    5v
+vrx    A0
+vry    A1
+switch    D2
+
+Passive buzzer
+gnd(-)    gnd
+positive(+)    D3
+
+Complete code
+#include <SPI.h>
+#include <Ucglib.h>
+#include <string.h>
+
+// =============== TFT ===============
+#define TFT_CS 10
+#define TFT_DC 8
+#define TFT_RST 7
+
+Ucglib_ST7735_18x128x160_HWSPI ucg(TFT_DC, TFT_CS, TFT_RST);
+
+// =============== JOYSTICK ===============
+#define JOY_X A0
+#define JOY_Y A1
+#define JOY_SW 2
+
+// =============== BUZZER ===============
+#define BUZZER 3
+
+// =============== KEYBOARD ===============
+const char keyboard[3][10] = {
+  {'Q','W','E','R','T','Y','U','I','O','P'},
+  {'A','S','D','F','G','H','J','K','L',' '},
+  {'Z','X','C','V','B','N','M',' ',' ',' '}
+};
+
+// =============== MORSE TABLE ===============
+const char* morse[26] = {
+  ".-", "-...", "-.-.", "-..", ".",
+  "..-.", "--.", "....", "..", ".---",
+  "-.-", ".-..", "--", "-.", "---",
+  ".--.", "--.-", ".-.", "...", "-",
+  "..-", "...-", ".--", "-..-", "-.--",
+  "--.."
+};
+
+// =============== VARIABLES ===============
+int selectedRow = 0;
+int selectedCol = 0;
+
+char message[61] = "";
+int messageLength = 0;
+
+bool buttonReady = true;
+
+unsigned long lastMove = 0;
+
+#define MOVE_DELAY 0
+
+// =============== HEADER ===============
+void drawHeader() {
+  ucg.setColor(0, 18, 38);
+  ucg.drawBox(0, 0, 128, 20);
+
+  ucg.setColor(0, 200, 255);
+  ucg.drawFrame(2, 2, 124, 17);
+
+  ucg.setFont(ucg_font_6x10_tf);
+  ucg.setColor(0, 230, 255);
+  ucg.drawString(15, 14, 0, "MORSE TERMINAL");
+}
+
+// =============== MESSAGE AREA ===============
+void drawMessage() {
+  ucg.setColor(0, 0, 0);
+  ucg.drawBox(3, 23, 122, 28);
+
+  ucg.setColor(0, 130, 200);
+  ucg.drawFrame(3, 23, 122, 28);
+
+  ucg.setFont(ucg_font_5x8_tf);
+  ucg.setColor(0, 220, 255);
+  ucg.drawString(7, 33, 0, "MESSAGE:");
+
+  int start = 0;
+
+  if (messageLength > 20) {
+    start = messageLength - 20;
+  }
+
+  char display[21];
+  int count = messageLength - start;
+
+  for (int i = 0; i < count; i++) {
+    display[i] = message[start + i];
+  }
+
+  display[count] = '\0';
+
+  ucg.setColor(255, 255, 255);
+  ucg.drawString(7, 45, 0, display);
+}
+
+// =============== MORSE PREVIEW ===============
+void drawMorsePreview() {
+  ucg.setColor(0, 0, 0);
+  ucg.drawBox(3, 54, 122, 22);
+
+  ucg.setColor(0, 100, 160);
+  ucg.drawFrame(3, 54, 122, 22);
+
+  ucg.setFont(ucg_font_5x8_tf);
+  ucg.setColor(0, 220, 255);
+  ucg.drawString(7, 64, 0, "MORSE:");
+
+  char preview[15] = "";
+
+  if (messageLength > 0) {
+    char last = message[messageLength - 1];
+
+    if (last == ' ') {
+      strcpy(preview, "WORD SPACE");
+    }
+    else if (last >= 'A' && last <= 'Z') {
+      strcpy(preview, morse[last - 'A']);
+    }
+  }
+
+  ucg.setColor(0, 255, 150);
+  ucg.drawString(48, 68, 0, preview);
+}
+
+// =============== STATUS ===============
+void drawStatus(const char* status) {
+  ucg.setColor(0, 5, 15);
+  ucg.drawBox(0, 78, 128, 6);
+
+  ucg.setFont(ucg_font_5x8_tf);
+  ucg.setColor(255, 190, 40);
+  ucg.drawString(4, 83, 0, status);
+}
+
+// =============== CURRENT LETTER DISPLAY ===============
+void showCurrentLetter(
+  char letter,
+  const char* code,
+  int position
+) {
+  ucg.setColor(0, 5, 15);
+  ucg.drawBox(3, 78, 122, 52);
+
+  ucg.setFont(ucg_font_5x8_tf);
+  ucg.setColor(0, 220, 255);
+  ucg.drawString(8, 89, 0, "NOW SENDING:");
+
+  char letterText[2] = {letter, '\0'};
+
+  ucg.setFont(ucg_font_6x10_tf);
+  ucg.setColor(255, 255, 255);
+  ucg.drawString(12, 110, 0, letterText);
+
+  ucg.setFont(ucg_font_5x8_tf);
+  ucg.setColor(0, 255, 150);
+  ucg.drawString(35, 110, 0, code);
+
+  char progress[22];
+  snprintf(progress, sizeof(progress),
+           "LETTER %d OF %d", position, messageLength);
+
+  ucg.setColor(0, 180, 255);
+  ucg.drawString(8, 124, 0, progress);
+}
+
+// =============== BUZZER STATUS ===============
+void showBuzzerStatus(bool active) {
+  ucg.setColor(0, 5, 15);
+  ucg.drawBox(3, 112, 122, 17);
+
+  ucg.setFont(ucg_font_5x8_tf);
+
+  if (active) {
+    ucg.setColor(0, 255, 100);
+    ucg.drawString(8, 124, 0, "BUZZER ACTIVE");
+  } else {
+    ucg.setColor(255, 190, 40);
+    ucg.drawString(8, 124, 0, "BUZZER PAUSED");
+  }
+}
+
+// =============== LETTER KEYS ===============
+void drawLetterKey(int r, int c) {
+  char k = keyboard[r][c];
+
+  if (k == ' ') return;
+
+  int x = 3 + c * 12;
+  int y = 86 + r * 16;
+
+  bool selected =
+    (selectedRow == r && selectedCol == c);
+
+  if (selected) {
+    ucg.setColor(0, 150, 210);
+    ucg.drawBox(x, y, 11, 13);
+    ucg.setColor(255, 255, 255);
+  }
+  else {
+    ucg.setColor(0, 25, 50);
+    ucg.drawBox(x, y, 11, 13);
+
+    ucg.setColor(0, 180, 230);
+    ucg.drawFrame(x, y, 11, 13);
+
+    ucg.setColor(0, 230, 255);
+  }
+
+  char letter[2] = {k, '\0'};
+
+  ucg.setFont(ucg_font_5x8_tf);
+  ucg.drawString(x + 3, y + 9, 0, letter);
+}
+
+// =============== CONTROL BUTTONS ===============
+void drawControl(
+  int col,
+  int x,
+  int width,
+  const char* label
+) {
+  int y = 135;
+
+  bool selected =
+    (selectedRow == 3 && selectedCol == col);
+
+  if (selected) {
+    ucg.setColor(0, 150, 210);
+    ucg.drawBox(x, y, width, 20);
+    ucg.setColor(255, 255, 255);
+  }
+  else {
+    ucg.setColor(0, 25, 50);
+    ucg.drawBox(x, y, width, 20);
+
+    ucg.setColor(0, 180, 230);
+    ucg.drawFrame(x, y, width, 20);
+
+    ucg.setColor(0, 230, 255);
+  }
+
+  ucg.setFont(ucg_font_5x8_tf);
+
+  int textX = x + (width - strlen(label) * 5) / 2;
+
+  if (textX < x + 2) {
+    textX = x + 2;
+  }
+
+  ucg.drawString(textX, y + 13, 0, label);
+}
+
+// =============== DRAW KEYBOARD ===============
+void drawKeyboard() {
+  for (int r = 0; r < 3; r++) {
+    for (int c = 0; c < 10; c++) {
+      drawLetterKey(r, c);
+    }
+  }
+
+  drawControl(0, 2, 29, "BACK");
+  drawControl(1, 33, 29, "SPACE");
+  drawControl(2, 64, 29, "CLEAR");
+  drawControl(3, 95, 31, "SEND");
+}
+
+// =============== INTERFACE ===============
+void drawInterface() {
+  ucg.clearScreen();
+
+  drawHeader();
+  drawMessage();
+  drawMorsePreview();
+  drawStatus("SELECT LETTER / PRESS");
+  drawKeyboard();
+}
+
+// =============== TYPE LETTER ===============
+void typeLetter(char k) {
+  if (messageLength >= 60) return;
+
+  message[messageLength++] = k;
+  message[messageLength] = '\0';
+
+  drawMessage();
+  drawMorsePreview();
+}
+
+// =============== SYMBOL TRANSMISSION ===============
+void sendSymbol(char symbol) {
+  int duration;
+
+  if (symbol == '.') {
+    duration = 120;
+  } else {
+    duration = 360;
+  }
+
+  showBuzzerStatus(true);
+
+  tone(BUZZER, 850);
+  delay(duration);
+  noTone(BUZZER);
+
+  showBuzzerStatus(false);
+  delay(120);
+}
+
+// =============== SEND MESSAGE ===============
+void transmitMessage() {
+
+  if (messageLength == 0) {
+    drawStatus("NO MESSAGE!");
+    delay(600);
+    drawInterface();
+    return;
+  }
+
+  drawStatus("TRANSMITTING...");
+
+  for (int i = 0; i < messageLength; i++) {
+
+    char letter = message[i];
+
+    if (letter == ' ') {
+      delay(700);
+      continue;
+    }
+
+    if (letter >= 'A' && letter <= 'Z') {
+
+      const char* code = morse[letter - 'A'];
+
+      showCurrentLetter(letter, code, i + 1);
+
+      for (int j = 0; code[j] != '\0'; j++) {
+        sendSymbol(code[j]);
+      }
+
+      delay(240);
+    }
+  }
+
+  noTone(BUZZER);
+
+  ucg.setColor(0, 5, 15);
+  ucg.drawBox(3, 78, 122, 52);
+
+  ucg.setFont(ucg_font_6x10_tf);
+  ucg.setColor(0, 255, 150);
+  ucg.drawString(15, 105, 0, "SENT SUCCESSFULLY");
+
+  delay(1000);
+  drawInterface();
+}
+
+// =============== JOYSTICK NAVIGATION ===============
+void moveSelection() {
+
+  int x = analogRead(JOY_X);
+  int y = analogRead(JOY_Y);
+
+  if (millis() - lastMove < MOVE_DELAY) {
+    return;
+  }
+
+  int oldRow = selectedRow;
+  int oldCol = selectedCol;
+
+  if (x < 350 && selectedCol > 0) {
+    selectedCol--;
+  }
+  else if (x > 700) {
+    int maxCol = (selectedRow == 0) ? 9 :
+                 (selectedRow == 1) ? 8 :
+                 (selectedRow == 2) ? 6 : 3;
+
+    if (selectedCol < maxCol) {
+      selectedCol++;
+    }
+  }
+
+  if (y < 350 && selectedRow > 0) {
+    selectedRow--;
+
+    if (selectedRow == 3) {
+      selectedCol = constrain(selectedCol, 0, 3);
+    }
+    else if (selectedRow == 2) {
+      selectedCol = constrain(selectedCol, 0, 6);
+    }
+    else if (selectedRow == 1) {
+      selectedCol = constrain(selectedCol, 0, 8);
+    }
+  }
+  else if (y > 700 && selectedRow < 3) {
+    selectedRow++;
+
+    if (selectedRow == 1) {
+      selectedCol = constrain(selectedCol, 0, 8);
+    }
+    else if (selectedRow == 2) {
+      selectedCol = constrain(selectedCol, 0, 6);
+    }
+    else {
+      selectedCol = constrain(selectedCol, 0, 3);
+    }
+  }
+
+  if (oldRow != selectedRow || oldCol != selectedCol) {
+    lastMove = millis();
+    drawKeyboard();
+  }
+}
+
+// =============== SETUP ===============
+void setup() {
+  pinMode(JOY_SW, INPUT_PULLUP);
+  pinMode(BUZZER, OUTPUT);
+
+  ucg.begin(UCG_FONT_MODE_TRANSPARENT);
+  ucg.setFontMode(1);
+
+  drawInterface();
+}
+
+// =============== LOOP ===============
+void loop() {
+
+  moveSelection();
+
+  if (digitalRead(JOY_SW) == LOW && buttonReady) {
+    buttonReady = false;
+    selectKey();
+    drawKeyboard();
+  }
+
+  if (digitalRead(JOY_SW) == HIGH) {
+    buttonReady = true;
+  }
+}
+
+// =============== KEY ACTION ===============
+void selectKey() {
+
+  if (selectedRow < 3) {
+    char k = keyboard[selectedRow][selectedCol];
+
+    if (k != ' ') {
+      typeLetter(k);
+    }
+  }
+  else {
+    switch (selectedCol) {
+
+      case 0:
+        if (messageLength > 0) {
+          messageLength--;
+          message[messageLength] = '\0';
+        }
+        drawMessage();
+        drawMorsePreview();
+        break;
+
+      case 1:
+        if (messageLength < 60) {
+          message[messageLength++] = ' ';
+          message[messageLength] = '\0';
+        }
+        drawMessage();
+        drawMorsePreview();
+        break;
+
+      case 2:
+        messageLength = 0;
+        message[0] = '\0';
+        drawMessage();
+        drawMorsePreview();
+        break;
+
+      case 3:
+        transmitMessage();
+        break;
+    }
+  }
+}
