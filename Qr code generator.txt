@@ -1,0 +1,424 @@
+Qr code generator
+
+It generates qr code by itself with no need of extra coding
+
+Controls 
+Digital keyboard inbuild move to select
+press send to generate qr code
+press again to come back
+
+Components
+Arduino UNO
+tft 1.8 inch screen
+joystick module
+
+Connections
+Tft screen
+vcc    3.3v
+gnd    gnd
+cs     D10
+reset  D7
+A0     D8
+SDA    D11
+SCK    D13
+
+Joystick
+gnd    gnd
++5v    5v
+vrx    A0
+vry    A1
+switch D2
+
+
+Complete code
+
+
+#include <SPI.h>
+#include <Ucglib.h>
+#include <qrcode.h>
+#include <string.h>
+
+// ============== TFT ==============
+#define TFT_CS 10
+#define TFT_DC 8
+#define TFT_RST 7
+
+Ucglib_ST7735_18x128x160_HWSPI ucg(TFT_DC, TFT_CS, TFT_RST);
+
+// ============== JOYSTICK ==============
+#define JOY_X A0
+#define JOY_Y A1
+#define JOY_SW 2
+
+// ============== QR SETTINGS ==============
+#define QR_VERSION 3
+#define QR_BUFFER_SIZE 172
+#define MAX_TEXT 53
+
+// ============== MOVEMENT ==============
+#define MOVE_DELAY 150
+
+// ============== COLORS ==============
+#define BLACK 0, 0, 0
+#define WHITE 255, 255, 255
+#define CYAN 0, 230, 255
+#define BLUE 0, 25, 50
+#define SELECTED 0, 150, 210
+#define YELLOW 255, 220, 0
+
+// ============== KEYBOARD ==============
+const char keyboard[4][10] = {
+  {'1','2','3','4','5','6','7','8','9','0'},
+  {'Q','W','E','R','T','Y','U','I','O','P'},
+  {'A','S','D','F','G','H','J','K','L','-'},
+  {'Z','X','C','V','B','N','M','.','/',':'}
+};
+
+// ============== MESSAGE ==============
+char message[MAX_TEXT + 1] = "";
+int messageLength = 0;
+
+// ============== SELECTION ==============
+int selectedRow = 0;
+int selectedCol = 0;
+
+unsigned long lastMove = 0;
+
+bool buttonReady = true;
+bool showingQR = false;
+
+QRCode qr;
+uint8_t qrBuffer[QR_BUFFER_SIZE];
+
+// ============== SETUP ==============
+void setup() {
+  pinMode(JOY_SW, INPUT_PULLUP);
+
+  ucg.begin(UCG_FONT_MODE_TRANSPARENT);
+  ucg.clearScreen();
+
+  drawInterface();
+}
+
+// ============== MAIN LOOP ==============
+void loop() {
+
+  if (showingQR) {
+    if (digitalRead(JOY_SW) == HIGH) {
+      buttonReady = true;
+    }
+
+    if (digitalRead(JOY_SW) == LOW && buttonReady) {
+      buttonReady = false;
+      showingQR = false;
+      drawInterface();
+    }
+
+    return;
+  }
+
+  moveSelection();
+
+  if (digitalRead(JOY_SW) == HIGH) {
+    buttonReady = true;
+  }
+
+  if (digitalRead(JOY_SW) == LOW && buttonReady) {
+    buttonReady = false;
+
+    selectKey();
+
+    if (!showingQR) {
+      drawInterface();
+    }
+  }
+}
+
+// ============== INTERFACE ==============
+void drawInterface() {
+  ucg.clearScreen();
+
+  drawHeader();
+  drawMessage();
+  drawQRStatus();
+  drawKeyboard();
+}
+
+// ============== HEADER ==============
+void drawHeader() {
+  ucg.setColor(BLUE);
+  ucg.drawBox(0, 0, 128, 20);
+
+  ucg.setColor(CYAN);
+  ucg.drawFrame(1, 1, 126, 18);
+
+  ucg.setFont(ucg_font_7x13B_tf);
+  ucg.drawString(20, 14, 0, "QR TERMINAL");
+}
+
+// ============== MESSAGE DISPLAY ==============
+void drawMessage() {
+  ucg.setColor(BLUE);
+  ucg.drawBox(3, 23, 122, 28);
+
+  ucg.setColor(CYAN);
+  ucg.drawFrame(3, 23, 122, 28);
+
+  ucg.setFont(ucg_font_5x8_tf);
+
+  ucg.setColor(YELLOW);
+  ucg.drawString(7, 33, 0, "MESSAGE");
+
+  ucg.setColor(WHITE);
+
+  char displayText[21];
+  int start = messageLength > 20 ? messageLength - 20 : 0;
+  int count = messageLength - start;
+
+  for (int i = 0; i < count; i++) {
+    displayText[i] = message[start + i];
+  }
+
+  displayText[count] = '\0';
+
+  ucg.drawString(7, 45, 0, displayText);
+}
+
+// ============== QR STATUS ==============
+void drawQRStatus() {
+  ucg.setColor(BLACK);
+  ucg.drawBox(0, 54, 128, 12);
+
+  ucg.setFont(ucg_font_5x8_tf);
+  ucg.setColor(CYAN);
+
+  char status[20];
+
+  if (messageLength == 0) {
+    strcpy(status, "QR: EMPTY");
+  } else {
+    sprintf(status, "QR: %d/%d", messageLength, MAX_TEXT);
+  }
+
+  ucg.drawString(4, 63, 0, status);
+}
+
+// ============== KEYBOARD ==============
+void drawKeyboard() {
+
+  for (int r = 0; r < 4; r++) {
+    for (int c = 0; c < 10; c++) {
+      drawLetterKey(r, c);
+    }
+  }
+
+  drawControl(0, "BACK", 2, 29);
+  drawControl(1, "SPACE", 33, 29);
+  drawControl(2, "CLEAR", 64, 29);
+  drawControl(3, "SEND", 95, 31);
+}
+
+// ============== LETTER KEY ==============
+void drawLetterKey(int r, int c) {
+
+  int x = 3 + c * 12;
+  int y = 68 + r * 13;
+
+  if (selectedRow == r && selectedCol == c) {
+    ucg.setColor(SELECTED);
+    ucg.drawBox(x, y, 11, 11);
+    ucg.setColor(WHITE);
+  } else {
+    ucg.setColor(BLUE);
+    ucg.drawBox(x, y, 11, 11);
+
+    ucg.setColor(CYAN);
+    ucg.drawFrame(x, y, 11, 11);
+    ucg.setColor(CYAN);
+  }
+
+  char key[2] = {keyboard[r][c], '\0'};
+
+  ucg.setFont(ucg_font_5x8_tf);
+  ucg.drawString(x + 3, y + 8, 0, key);
+}
+
+// ============== CONTROL KEYS ==============
+void drawControl(int index, const char *label, int x, int width) {
+
+  int y = 122;
+
+  if (selectedRow == 4 && selectedCol == index) {
+    ucg.setColor(SELECTED);
+    ucg.drawBox(x, y, width, 16);
+    ucg.setColor(WHITE);
+  } else {
+    ucg.setColor(BLUE);
+    ucg.drawBox(x, y, width, 16);
+
+    ucg.setColor(CYAN);
+    ucg.drawFrame(x, y, width, 16);
+    ucg.setColor(CYAN);
+  }
+
+  ucg.setFont(ucg_font_5x8_tf);
+
+  int textWidth = strlen(label) * 5;
+  int textX = x + (width - textWidth) / 2;
+
+  ucg.drawString(textX, y + 11, 0, label);
+}
+
+// ============== MAX COLUMN ==============
+int maxColumnForRow(int row) {
+  if (row == 4) return 3;
+  return 9;
+}
+
+// ============== JOYSTICK MOVEMENT ==============
+void moveSelection() {
+
+  int x = analogRead(JOY_X);
+  int y = analogRead(JOY_Y);
+
+  if (millis() - lastMove < MOVE_DELAY) return;
+
+  int oldRow = selectedRow;
+  int oldCol = selectedCol;
+
+  if (x < 350 && selectedCol > 0) {
+    selectedCol--;
+  }
+  else if (x > 700) {
+    if (selectedCol < maxColumnForRow(selectedRow)) {
+      selectedCol++;
+    }
+  }
+
+  if (y < 450 && selectedRow > 0) {
+    selectedRow--;
+  }
+  else if (y > 550 && selectedRow < 4) {
+    selectedRow++;
+  }
+
+  if (selectedCol > maxColumnForRow(selectedRow)) {
+    selectedCol = maxColumnForRow(selectedRow);
+  }
+
+  if (oldRow != selectedRow || oldCol != selectedCol) {
+    lastMove = millis();
+    drawKeyboard();
+  }
+}
+
+// ============== SELECT KEY ==============
+void selectKey() {
+
+  if (selectedRow < 4) {
+
+    if (messageLength < MAX_TEXT) {
+      message[messageLength] = keyboard[selectedRow][selectedCol];
+      messageLength++;
+      message[messageLength] = '\0';
+    }
+
+    drawMessage();
+    drawQRStatus();
+    return;
+  }
+
+  switch (selectedCol) {
+
+    case 0: // BACK
+      if (messageLength > 0) {
+        messageLength--;
+        message[messageLength] = '\0';
+      }
+      break;
+
+    case 1: // SPACE
+      if (messageLength < MAX_TEXT) {
+        message[messageLength++] = ' ';
+        message[messageLength] = '\0';
+      }
+      break;
+
+    case 2: // CLEAR
+      messageLength = 0;
+      message[0] = '\0';
+      break;
+
+    case 3: // SEND
+      drawQR();
+      return;
+  }
+
+  drawMessage();
+  drawQRStatus();
+}
+
+// ============== QR DISPLAY ==============
+void drawQR() {
+
+  showingQR = true;
+  ucg.clearScreen();
+
+  ucg.setColor(WHITE);
+  ucg.drawBox(0, 0, 128, 160);
+
+  if (messageLength == 0) {
+
+    ucg.setFont(ucg_font_7x13B_tf);
+    ucg.setColor(255, 0, 0);
+    ucg.drawString(17, 65, 0, "NO MESSAGE");
+
+    ucg.setFont(ucg_font_5x8_tf);
+    ucg.setColor(BLACK);
+    ucg.drawString(15, 85, 0, "TYPE SOMETHING");
+    ucg.drawString(20, 100, 0, "PRESS TO RETURN");
+
+    return;
+  }
+
+  qrcode_initText(
+    &qr,
+    qrBuffer,
+    QR_VERSION,
+    ECC_LOW,
+    message
+  );
+
+  ucg.setFont(ucg_font_7x13B_tf);
+  ucg.setColor(BLACK);
+  ucg.drawString(42, 15, 0, "QR CODE");
+
+  int scale = 3;
+  int totalSize = (qr.size + 8) * scale;
+
+  int startX = (128 - totalSize) / 2;
+  int startY = 25;
+
+  ucg.setColor(WHITE);
+  ucg.drawBox(startX, startY, totalSize, totalSize);
+
+  ucg.setColor(BLACK);
+
+  for (uint8_t y = 0; y < qr.size; y++) {
+    for (uint8_t x = 0; x < qr.size; x++) {
+
+      if (qrcode_getModule(&qr, x, y)) {
+        ucg.drawBox(
+          startX + (x + 4) * scale,
+          startY + (y + 4) * scale,
+          scale,
+          scale
+        );
+      }
+    }
+  }
+
+  ucg.setFont(ucg_font_5x8_tf);
+  ucg.setColor(BLACK);
+  ucg.drawString(18, 151, 0, "PRESS TO RETURN");
+}
